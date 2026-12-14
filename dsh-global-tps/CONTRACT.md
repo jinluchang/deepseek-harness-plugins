@@ -5,9 +5,10 @@ it relies on, the one sidebar entry, the one placement settings cell, and the on
 route it owns. Everything here is frozen: the offline suite (`verify.mjs`) parses the
 identifiers below from the real artifacts.
 
-The bundle's only durable state is its row `config` (two volatile placement values,
+The bundle's durable state is its row `config` (two volatile placement values,
 persisted by the settings service into the active profile's `cordis.patch.yml` under
-the `global-tps` row). Its live state is the in-memory token-rate rings in the Host
+the `global-tps` row) plus one sparse gzip rate-history file in the active profile's
+data directory (§4). Its live state is the in-memory token-rate rings in the Host
 half, and its surfaces are one sidebar footer action, one keyed `plugins.bundle.config`
 cell, and one read-only JSON route.
 
@@ -16,7 +17,7 @@ cell, and one read-only JSON route.
 | Fact | Value |
 | --- | --- |
 | Package name | `dsh-global-tps` |
-| Package version | `0.4.0-rc.1` |
+| Package version | `0.5.0-rc.1` |
 | Bundle patch row id | `global-tps` |
 | Bundle patch row name | `'dsh-global-tps'` (bare package name, so the client half attaches) |
 | Host half | `export const name = 'global-tps'`; `export const inject = ['sessions', 'webServer']`; `apply(ctx)` |
@@ -58,11 +59,12 @@ The sidebar renders this slot in its foot, above the `sidebar.settings` seat. Th
 renders `null` until the first successful snapshot, then:
 
 - **Wide block** (`wide: true`): a button with `className="dgt-block"` and
-  `container-type: inline-size`, carrying the 3×4 matrix (columns: Output, Uncached
-  input, Cached input; rows: 3s, 1m, 10m, 1h). The block answers its own inline size,
+  `container-type: inline-size`, carrying the 3×6 matrix (columns: Output, Uncached
+  input, Cached input; rows: 3s, 1m, 10m, 1h, 1 day, 7 days). The block answers its own inline size,
   not the viewport: at `>= 210px` it draws the full matrix with full column labels
-  (wrapping allowed), at `130–209px` it keeps the header and all four window rows with
-  abbreviated column labels (`出/入/缓存`, `out/in/cache`), and below `130px` it hides
+  (wrapping allowed), at `130–209px` it keeps the header and all six window rows with
+  abbreviated column labels (`出/入/缓存`, `out/in/cache`) and window labels (`1d`/`7d`),
+  and below `130px` it hides
   the matrix and draws the one-line summary
   `⚡ {tps} tok/s · {sessions} sessions`. All three forms are always rendered; the
   container queries choose the visible one.
@@ -116,7 +118,8 @@ The Host half declares a real schemastery `Config` (resolved through the same
 `createRequire` anchors as `dsh-compaction-tuner`: `import.meta.url`, `process.argv[1]`,
 then `$DSH_HARNESS_CHECKOUT`). Both fields are `.volatile()` — non-negotiable, because a
 non-volatile commit makes the loader remount the Host row and the remount resets the
-in-memory TPS rings.
+in-memory TPS rings; a remount also re-reads the persisted history (§4), so only the
+3 s ring restarts.
 
 | Field | Schema | Default | Meaning |
 | --- | --- | --- | --- |
@@ -190,13 +193,17 @@ Snapshot schema:
 
 ```json
 {
-  "output": { "s3": 33.33, "m1": 1.67, "m10": 0.33, "h1": 0.06 },
-  "input": { "s3": 0, "m1": 1.25, "m10": 1.25, "h1": 1.25 },
-  "cacheRead": { "s3": 0, "m1": 0.5, "m10": 0.5, "h1": 0.5 },
+  "output": { "s3": 33.33, "m1": 1.67, "m10": 0.33, "h1": 0.06, "d1": 0.03, "d7": 0.03 },
+  "input": { "s3": 0, "m1": 1.25, "m10": 1.25, "h1": 1.25, "d1": 0.02, "d7": 0.02 },
+  "cacheRead": { "s3": 0, "m1": 0.5, "m10": 0.5, "h1": 0.5, "d1": 0.01, "d7": 0.01 },
   "inflight": 1,
   "sessions": 2,
   "updatedAt": 1760000000000,
-  "coverage": { "usageStreams": 12, "abortedWithoutUsage": 1, "uptimeMs": 600000 }
+  "coverage": {
+    "usageStreams": 12, "abortedWithoutUsage": 1, "uptimeMs": 600000,
+    "observationStartedAt": 1760000000000, "restoredFromDisk": true,
+    "savedAt": 1760000060000, "persistence": "ok"
+  }
 }
 ```
 
@@ -204,21 +211,68 @@ Snapshot schema:
   output tokens; prompt tokens the provider reported as uncached input; prompt tokens
   the provider reported as cache reads. Every rate is tokens per second rounded to two
   decimals.
-- `s3` is a 3 second window; `m1`, `m10`, and `h1` are 60 s, 600 s, and 3600 s. The
-  minute-and-longer windows include the current partial second. A rate divides by
-  `min(window, uptime)` so a freshly loaded module reports the whole history it has
-  observed instead of zero.
+- `s3` is a 3 second window; `m1`, `m10`, and `h1` are 60 s, 600 s, and 3600 s;
+  `d1` and `d7` are 86400 s and 604800 s. Every window includes its current partial
+  bucket (second or minute). A rate divides by `min(window, observationAge)` where
+  `observationAge = now - observationStartedAt`: the earlier of this process's start
+  and the persisted start. A freshly loaded module therefore reports the whole history
+  it has observed instead of zero, and downtime inside a window counts as zero rate.
 - `inflight` is the number of open model streams; `sessions` is the number of live
   Sessions (a number, not a list); `updatedAt` is the Host wall clock in epoch
   milliseconds.
 - `coverage.usageStreams` counts streams that settled with a provider usage chunk.
   `coverage.abortedWithoutUsage` counts streams that ended (or were abandoned) without
   one — those keep their shaped output estimate but have no exact input/cache figures.
-  `coverage.uptimeMs` is the module observation age used by the window denominators:
-  time since the plugin module was evaluated, not the Host process's own age.
+  `coverage.uptimeMs` is the observation age used by the window denominators,
+  `coverage.observationStartedAt` the epoch-ms instant they measure from,
+  `coverage.restoredFromDisk` whether the rings were seeded from the rate file,
+  `coverage.savedAt` the last successful save (or the restored file's stamp; `null`
+  before any save), and `coverage.persistence` is `ok`, `unavailable`, or `error`
+  (with an optional `persistenceError` string).
 
 The route reads no message content, prompt, or tool argument. It is an aggregate of
 local rates and the Web listener binds to loopback by default.
+
+### Rate persistence
+
+Only the coarse (1 s × 3600) and minute (1 min × 10080) rings persist; the fine
+3 s ring, `inflight`, and `sessions` are never stored. The file is
+`<profile dir>/data/dsh-global-tps/rates.json.gz` (directory created `0700`, file
+`0600`), where `<profile dir>` is `ctx.profileContext.dir`. `DSH_GLOBAL_TPS_DATA_DIR`
+overrides the directory for the offline suite and isolated deployments. No resolved
+directory or an unwritable one disables persistence without failing the boot.
+
+The decoded document is:
+
+```json
+{
+  "v": 1,
+  "savedAt": 1760000060000,
+  "observationStartedAt": 1760000000000,
+  "seconds": [[1760000000, 10, 7, 3]],
+  "minutes": [[29333333, 10, 7, 3]]
+}
+```
+
+Buckets are `[epochSlot, output, input, cacheRead]`, sparse (non-zero only), and
+aligned to wall-clock seconds/minutes. `v` is `1`; `savedAt` and
+`observationStartedAt` are epoch milliseconds. The file is gzip-compressed JSON,
+typically tens of kilobytes and bounded by the 1 h / 7-day retention (under ~1 MB
+including the backup).
+
+- Writes happen at most every 60 s and only when a persisted bucket changed, plus one
+  synchronous save when the plugin effect is disposed. A crash loses at most about a
+  minute of history.
+- Each write goes to `rates.json.gz.tmp` and is renamed over the target; the previous
+  good main file is copied to `rates.json.gz.bak` first. Saves are coalesced while an
+  asynchronous write is in flight.
+- Load tries the main file, then the backup, then starts empty; malformed envelopes,
+  unknown versions, and unusable timestamps are rejected and never fail the boot.
+  Future slots (clock skew) and slots outside the ring retention are dropped on load
+  and pruned on save.
+- Restore seeds the rings at their wall-clock slots and sets
+  `observationStartedAt = min(boot, persisted observationStartedAt)`. The file holds
+  counts only: no message content, prompt, tool argument, or Session id.
 
 ## 5. Host facts it relies on
 
@@ -255,26 +309,33 @@ Verified in the DSH checkout (`packages/...` paths are relative to the checkout 
   (`getSnapshot`, `subscribe`, `mutate`) and `ConfigForms.get(namespace)`.
 - `packages/client/modules/src/client/synced-config.ts` — the `SyncedConfigRef` handed
   to `apply(ctx, config)` with `get()`/`subscribe()`.
+- `packages/boot/app-boot/src/profile-context.ts` — the launcher-provided
+  `profileContext` (`dir`, `home`, …) that `settings` itself uses to locate the active
+  profile; the Host reads `ctx.get('profileContext').dir` optionally (absent in a bare
+  composition) to place the rate file under `<dir>/data/dsh-global-tps`.
 - `packages/extensions/ui-cordis/src/client/index.ts` and its `package.json` — the
   in-tree precedent for a `sidebar.footer.action` registration and for listing
   `@deepseek-ai/dsh-client-ui-sidebar` in `dsh.client.inject`.
 
 The Host half shapes output live from the three delta types (`chars / 4`) into a fine
-ring (125 ms × 24, exactly 3 s) and a coarse ring (1 s × 3600, exactly 1 h), then
-rescales each touched slot at settlement so the stream's shaped estimates sum to the
-exact `TokenUsage.outputTokens`. A stream with no deltas books its exact output at the
-current slot, and any delta after the usage chunk is ignored rather than double-counted.
-`inputTokens` and `cacheReadTokens` are booked at the dispatch slot: the fine ring drops
-a lump that already left its 3 second window, while the coarse ring falls back to the
-current slot so a stream that outlives the hour window cannot lose its input.
-`cacheWriteTokens` is not reported. Rings are memory-only and reset on Host restart.
+ring (125 ms × 24, exactly 3 s), a coarse ring (1 s × 3600, exactly 1 h), and a minute
+ring (1 min × 10080, exactly 7 days), then rescales each touched slot at settlement so
+the stream's shaped estimates sum to the exact `TokenUsage.outputTokens`. A stream with
+no deltas books its exact output at the current slot, and any delta after the usage
+chunk is ignored rather than double-counted. `inputTokens` and `cacheReadTokens` are
+booked at the dispatch slot: the fine ring drops a lump that already left its 3 second
+window, the coarse ring falls back past its hour window, and the minute ring falls back
+past its seven-day window, so a long-lived stream cannot lose its input.
+`cacheWriteTokens` is not reported. The coarse and minute rings are persisted per
+profile; the fine ring is not.
 
 ## 6. Non-goals
 
 - No `settings.section`, no per-Session configuration, and no settings write path
   beyond this row's own volatile placement values.
 - No agent tool, slash command, or prompt section.
-- No second route, channel, or write path.
+- No second route or channel; persistence writes only the local rate file described in
+  §4 (never through the Web listener).
 - No message, prompt, or tool-argument content is read, logged, or stored.
 - No counting of external subagent backends (claude-code, codex, ACP): they bypass the
   Host model stream.
@@ -293,9 +354,17 @@ current slot so a stream that outlives the hour window cannot lose its input.
   `settings.configure({ auto: false }, ctx.fiber)` call, exact route registration,
   `anonymous` auth, `kind: 'exact'`, `GET`/`HEAD`/`405` responses, the full schema,
   delta-based output shaping, exact `outputTokens` rescale, dispatch-time
-  `inputTokens`/`cacheReadTokens`, the three output delta types, all four windows,
-  `min(window, uptime)` denominators, window aging, inflight, live-Session count,
-  abandonment coverage, the post-usage delta guard, and the module observation age;
+  `inputTokens`/`cacheReadTokens`, the three output delta types, all six windows
+  (including the minute ring, `d1`/`d7` denominators, the current partial minute, and
+  the past-seven-days dispatch fallback), `min(window, observationAge)` denominators,
+  window aging, inflight, live-Session count, abandonment coverage, the post-usage
+  delta guard, and the observation age;
+- rate persistence in a throwaway `tmp/` directory: env/profile resolution, gzip
+  round-trip and sparse payload shape, 0600/0700 modes, dirty-only 60 s flush cadence,
+  synchronous dispose flush, restart restore with restored long windows and
+  downtime-inclusive denominators, main→backup fallback, both-corrupt empty boot,
+  future/expired bucket pruning on load and save, and graceful no/unwritable directory
+  handling;
 - the Client half in a VM with a fake loader: the loader id, the `configForms` service,
   exactly one `sidebar.footer.action` registration (`global-tps`; fixed order `-9999`
   above, configured order inline, locale `dsh-global-tps`), the keyed

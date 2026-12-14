@@ -12,6 +12,8 @@ delegated subagent child Sessions.
    1 min       34.5           12.0          4.0
   10 min        210             64           21
      1 h       1200            320          105
+   1 day       4800            160           80
+ 7 days      12000            400          200
 ```
 
 The block is read-only and the plugin owns no agent tool and no slash command. Its one
@@ -29,18 +31,19 @@ At the sidebar foot, above the Settings row, in the `sidebar.footer.action` list
 (`global-tps`, default order `-10`). The shipped sidebar and Settings action are
 untouched.
 
-- **Wide sidebar:** a block carrying the three-by-four matrix — three metric columns
-  (output, uncached input, and cached input tokens per second) by four window rows
-  (3 s, 1 min, 10 min, and 1 h). The block measures its own width, not the viewport: at
+- **Wide sidebar:** a block carrying the three-by-six matrix — three metric columns
+  (output, uncached input, and cached input tokens per second) by six window rows
+  (3 s, 1 min, 10 min, 1 h, 1 day, and 7 days). The block measures its own width, not the viewport: at
   210 px and wider it draws the full matrix with full column labels, wrapping when a
-  column is narrow; between 130 and 209 px it keeps the header and all four window rows,
-  switching the column labels to `out` / `in` / `cache`; below 130 px it collapses to one line,
+  column is narrow; between 130 and 209 px it keeps the header and all six window rows,
+  switching the column labels to `out` / `in` / `cache` and the long window labels to
+  `1d` / `7d`; below 130 px it collapses to one line,
   `⚡ {tps} tok/s · {sessions} sessions`, using the 3 s output rate and the live Session
   count.
 - **Rail:** while the sidebar is collapsed to its 56 px rail, the same entry becomes a
   36 px chip showing `⚡`.
 - **Card:** clicking the block or the chip opens a fixed-position card with the full
-  matrix, the title, and the `3 / 60 / 600 / 3600 s` legend. Focus moves into the card
+  matrix, the title, and the `3 / 60 / 600 / 3600 / 86400 / 604800 s` legend. Focus moves into the card
   when it opens; `Escape` or the visible **×** button closes it and returns focus to
   the trigger; a click outside or collapsing the sidebar also closes it.
 
@@ -96,23 +99,32 @@ until the config lands.
   request-side lumps reported only at settlement; they are booked at the moment the
   request was **dispatched**, which is when those prompt tokens were consumed.
   `cacheWriteTokens` is not reported.
-- Two in-memory rings hold the buckets: a fine ring of 24 × 125 ms (exactly 3 s) and a
-  coarse ring of 3600 × 1 s (exactly 1 h). `s3` reads the fine ring; `m1`, `m10`, and
-  `h1` sweep the coarse ring, including the current partial second. A rate divides by
-  `min(window, uptime)`, so a freshly loaded module reports the whole history it has
-  observed rather than zero.
+- Three in-memory rings hold the buckets: a fine ring of 24 × 125 ms (exactly 3 s), a
+  coarse ring of 3600 × 1 s (exactly 1 h), and a minute ring of 10080 × 1 min (exactly
+  seven days). `s3` reads the fine ring; `m1`, `m10`, and `h1` sweep the coarse ring;
+  `d1` sums the last 1440 minute slots and `d7` the last 10080. Every window includes
+  the current partial bucket. A rate divides by `min(window, uptime)`, so a freshly
+  loaded module reports the whole history it has observed rather than zero. With
+  persistence, "uptime" is the observation age measured from the earliest persisted
+  start, so downtime inside a window counts as zero rate. The minute
+  ring is deliberately minute-resolution instead of extending the second ring: it keeps
+  the seven-day history at about 236 KiB.
 - A read-only JSON snapshot is served on the loopback Web listener at
   `GET /dsh-global-tps/state.json` with `auth: 'anonymous'`:
 
   ```json
   {
-    "output": { "s3": 33.33, "m1": 1.67, "m10": 0.33, "h1": 0.06 },
-    "input": { "s3": 0, "m1": 1.25, "m10": 1.25, "h1": 1.25 },
-    "cacheRead": { "s3": 0, "m1": 0.5, "m10": 0.5, "h1": 0.5 },
+    "output": { "s3": 33.33, "m1": 1.67, "m10": 0.33, "h1": 0.06, "d1": 0.03, "d7": 0.03 },
+    "input": { "s3": 0, "m1": 1.25, "m10": 1.25, "h1": 1.25, "d1": 0.02, "d7": 0.02 },
+    "cacheRead": { "s3": 0, "m1": 0.5, "m10": 0.5, "h1": 0.5, "d1": 0.01, "d7": 0.01 },
     "inflight": 1,
     "sessions": 2,
     "updatedAt": 1760000000000,
-    "coverage": { "usageStreams": 12, "abortedWithoutUsage": 1, "uptimeMs": 600000 }
+    "coverage": {
+      "usageStreams": 12, "abortedWithoutUsage": 1, "uptimeMs": 600000,
+      "observationStartedAt": 1760000000000, "restoredFromDisk": true,
+      "savedAt": 1760000060000, "persistence": "ok"
+    }
   }
   ```
 
@@ -121,14 +133,44 @@ until the config lands.
   decimals; the three series are disjoint provider buckets; `sessions` is a count, not
   a list; `coverage.usageStreams` counts streams that settled with provider usage,
   `coverage.abortedWithoutUsage` those that ended without it, and `coverage.uptimeMs`
-  is the module observation age used by the denominators — time since the plugin
-  module was evaluated, not the Host process's own age.
+  is the observation age used by the denominators — time since the earlier of this
+  process's start and the persisted start, not the Host process's own age.
+  `coverage.observationStartedAt` carries that start instant, `restoredFromDisk` says
+  whether the rings were seeded from the rate file, `savedAt` is the last successful
+  save (or the restored file's stamp), and `persistence` is `ok`, `unavailable`, or
+  `error` with an optional `persistenceError` message.
 - The Client half polls the route every 300 ms through one module-level store, aborts
   the previous request before starting the next, skips while `document.hidden`, and
   keeps the last reading through failures. The store is module-level so collapsing the
   sidebar (which unmounts the wide content) does not reset the reading.
-- Values live in memory and reset to zero on a Host restart. The route is read-only and
-  adds no write path.
+- The coarse (1 s) and minute rings persist, so `m1`/`m10`/`h1`/`d1`/`d7` survive a
+  restart. The fine 3 s ring is not persisted: `s3` starts fresh. The rate file lives in
+  the active profile's data directory at
+  `<profile dir>/data/dsh-global-tps/rates.json.gz` (created `0700`, file `0600`); a
+  sparse gzip-compressed JSON document holds only non-zero buckets:
+
+  ```json
+  {
+    "v": 1,
+    "savedAt": 1760000060000,
+    "observationStartedAt": 1760000000000,
+    "seconds": [[1760000000, 10, 7, 3]],
+    "minutes": [[29333333, 10, 7, 3]]
+  }
+  ```
+
+  It is atomic (`rates.json.gz.tmp` then rename) and keeps the previous good file as
+  `rates.json.gz.bak` for one-generation recovery; the loader tries the main file, then
+  the backup, then starts empty, and never fails the boot. Saves happen at most every
+  60 s and only when a persisted bucket changed, plus one synchronous save on dispose,
+  so a crash loses at most about a minute of history. Entries are pruned to the 1 h /
+  7-day ring retention on load and save; future slots from clock skew are dropped. Only
+  only 1-second and 1-minute token counts are stored — no message content, no Session ids, no prompts.
+  The file is typically tens of kilobytes and stays under about 1 MB including the
+  backup because the retention bounds it. Set `DSH_GLOBAL_TPS_DATA_DIR` to override the
+  directory (used by the offline suite); with no resolved directory or an unwritable
+  one, the plugin keeps running in memory and reports it in `coverage.persistence`.
+  Resetting the history is just deleting that file while the Host is stopped.
 
 ## Caveats
 
@@ -149,7 +191,12 @@ until the config lands.
 - **Footer order is inline-only.** With **Own row** on, the entry registers at the
   fixed first order (`-9999`); the stored footer order is kept and its control is
   disabled until the own row is turned off.
-- The figure is bounded by the ring periods: more than an hour of history is not kept.
+- **The long windows are minute-resolution and bounded by uptime.** Input/cache lumps
+  move the `1 day` and `7 days` rows in one-minute steps (the current partial minute is
+  included); output is shaped at that resolution too. History persists across restarts,
+  but both rows read "since start" until enough observation accumulates — `1 day` needs
+  a day of observed uptime and `7 days` a full week before they are a true trailing
+  window (downtime counts toward the denominator, as zero rate).
 - The route is anonymous but read-only and carries no message content. The Web listener
   binds to loopback by default; exposing the profile beyond loopback makes the snapshot
   readable by any admitted client.
@@ -180,11 +227,11 @@ this directory produces a local tarball that installs by absolute path (or an `h
 URL). Nothing here is published to an npm registry.
 
 ```sh
-npm pack    # -> dsh-global-tps-0.4.0-rc.1.tgz (local only; nothing is published)
+npm pack    # -> dsh-global-tps-0.5.0-rc.1.tgz (local only; nothing is published)
 ```
 
 ```js
-plugin_manager({ action: "install_bundle", target: "/abs/path/dsh-global-tps-0.4.0-rc.1.tgz" })
+plugin_manager({ action: "install_bundle", target: "/abs/path/dsh-global-tps-0.5.0-rc.1.tgz" })
 ```
 
 ## Verify
@@ -199,12 +246,16 @@ a fake Host context and controlled clock (fake Session store, waterfall, and Web
 server), and mounts the real `client.js` in a VM with a fake `window.__ModuleLoader__`,
 React (including `useSyncExternalStore` and effects), fetch, timers, and `document`. It
 drives the waterfall with fake chunks to assert the output curve, the exact usage
-rescale, dispatch-time input/cache booking, all four windows, uptime denominators,
-window aging, inflight/live-Session counts, abandonment coverage, the real schemastery
+rescale, dispatch-time input/cache booking, all six windows (including the minute ring,
+the `d1`/`d7` denominators, the partial minute, and the past-seven-days dispatch
+fallback), uptime denominators, window aging, inflight/live-Session counts, abandonment
+coverage, the real schemastery
 `Config`, and the guarded settings policy; then it asserts the sidebar registration,
 the placement cell's render/save/reset/read-only states, the live dispose-and-re-inject
 path, dictionaries, style pins, and a render smoke test (matrix, rail chip, click-open
-card, Escape and outside close). It never starts a Host and never writes a file.
+card, Escape and outside close). Persistence checks save, restore, corrupt, prune, and
+restart against a throwaway directory under the repository's `tmp/`, which is removed
+afterwards; nothing outside it is written. It never starts a Host.
 `DSH_HARNESS_CHECKOUT` is optional: without it the patch and `Config` checks skip
 loudly and every other check still runs.
 

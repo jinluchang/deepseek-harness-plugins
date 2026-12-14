@@ -2,8 +2,9 @@
 /**
  * Hermetic self-check for `dsh-global-tps`.
  *
- * Runs offline: no Host, no model, no network, no filesystem write, and no DSH
- * instance. It asserts the manifest, the bundle patch (deep-parsed with the
+ * Runs offline: no Host, no model, no network, and no DSH instance. Persistence
+ * checks use a throwaway directory under the repository's `tmp/`, which is
+ * removed afterwards; nothing else writes. It asserts the manifest, the bundle patch (deep-parsed with the
  * checkout's own js-yaml), the Host half against a fake Context and controlled
  * clock, and the Client half by mounting the real `client.js` in a VM with a
  * fake `window.__ModuleLoader__`, a React stub, fake fetch/timers, and a fake
@@ -19,11 +20,14 @@
  */
 
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import {
+  existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync,
+} from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createContext, runInContext } from 'node:vm'
+import { gunzipSync, gzipSync } from 'node:zlib'
 
 const here = dirname(fileURLToPath(import.meta.url))
 /** Read one file of this bundle as UTF-8 text. */
@@ -95,6 +99,8 @@ function loadYaml() {
 
 /** Module evaluation instant; the Host's window denominators start here. */
 const BASE = 1_700_000_000_000
+/** One minute in milliseconds, matching the Host's minute ring. */
+const MINUTE_MS = 60_000
 /** Mutable wall clock the Host half reads through `Date.now()`. */
 let clock = BASE
 const realDateNow = Date.now
@@ -104,6 +110,8 @@ const realDateNow = Date.now
 Date.now = () => clock
 const host = await import('./index.js')
 Date.now = realDateNow
+// Persistence is off unless a check opts in with its own throwaway directory.
+delete process.env.DSH_GLOBAL_TPS_DATA_DIR
 
 /* ══ doubles ═══════════════════════════════════════════════════════════════ */
 
@@ -335,6 +343,7 @@ function fakeHostContext(initialSessions = []) {
     injected: [],
     settingsPolicies: [],
     settingsEffects: [],
+    services: new Map(),
   }
   const fiber = { id: 'global-tps-fiber' }
   const ctx = {
@@ -364,6 +373,9 @@ function fakeHostContext(initialSessions = []) {
       }
       callback(child)
     },
+    get(service) {
+      return state.services.get(service)
+    },
     on(event, handler) {
       const list = state.handlers.get(event) ?? []
       list.push(handler)
@@ -388,9 +400,10 @@ function fakeHostContext(initialSessions = []) {
 }
 
 /** Apply the real Host half once against a fresh fake Context. */
-function mountHost({ sessions = [] } = {}) {
+function mountHost({ sessions = [], plugin = host, profileContext } = {}) {
   const { ctx, state } = fakeHostContext(sessions)
-  host.apply(ctx)
+  if (profileContext !== undefined) state.services.set('profileContext', profileContext)
+  plugin.apply(ctx)
   return {
     ctx,
     state,
@@ -406,6 +419,9 @@ function mountHost({ sessions = [] } = {}) {
     disposeRoute() {
       const entry = state.effects.find(effect => effect.label === 'dsh-global-tps: state route')
       entry.disposer()
+    },
+    dispose() {
+      for (const effect of [...state.effects].reverse()) effect.disposer()
     },
   }
 }
@@ -436,7 +452,7 @@ function routeReply(mount, method) {
 /** An async iterable over the given chunks. */
 function streamOf(chunks) {
   return (async function* stream() {
-    for (const chunk of chunks) yield chunk
+    for await (const chunk of chunks) yield chunk
   })()
 }
 
@@ -447,13 +463,52 @@ async function feed(mount, chunks) {
   return seen
 }
 
+/* ── persistence helpers ─────────────────────────────────────────────────── */
+
+/** Create a throwaway data directory under the repository's `tmp/`. */
+function makeDataDir() {
+  const root = join(here, '..', 'tmp')
+  mkdirSync(root, { recursive: true })
+  return mkdtempSync(join(root, 'dsh-global-tps-'))
+}
+
+/** The rate-file paths inside one data directory. */
+function ratePaths(dir) {
+  const main = join(dir, 'rates.json.gz')
+  return { dir, main, temp: `${main}.tmp`, backup: `${main}.bak` }
+}
+
+/** Decode one rate file the way the Host does. */
+function readRateFile(path) {
+  return JSON.parse(gunzipSync(readFileSync(path)).toString('utf8'))
+}
+
+/** Capture the persistence flush timer without firing the real 60 s interval. */
+function captureFlushTimers() {
+  const real = { setInterval: globalThis.setInterval, clearInterval: globalThis.clearInterval }
+  const timers = []
+  globalThis.setInterval = (fn, ms) => {
+    const timer = { fn, ms, unref() { return this }, cleared: false }
+    timers.push(timer)
+    return timer
+  }
+  globalThis.clearInterval = (timer) => { if (timer !== undefined) timer.cleared = true }
+  return {
+    timers,
+    restore() {
+      globalThis.setInterval = real.setInterval
+      globalThis.clearInterval = real.clearInterval
+    },
+  }
+}
+
 /* ══ Client doubles ════════════════════════════════════════════════════════ */
 
 /** Snapshot fixture used by every Client render check. */
 const SNAPSHOT = {
-  output: { s3: 3.33, m1: 12.6, m10: 250, h1: 1200 },
-  input: { s3: 1.2, m1: 4, m10: 40, h1: 400 },
-  cacheRead: { s3: 0.5, m1: 2, m10: 20, h1: 200 },
+  output: { s3: 3.33, m1: 12.6, m10: 250, h1: 1200, d1: 4800, d7: 12000 },
+  input: { s3: 1.2, m1: 4, m10: 40, h1: 400, d1: 160, d7: 400 },
+  cacheRead: { s3: 0.5, m1: 2, m10: 20, h1: 200, d1: 80, d7: 200 },
   inflight: 1,
   sessions: 2,
   updatedAt: 1760000000000,
@@ -718,6 +773,11 @@ function rowCells(row) {
   return (row?.children ?? []).slice(1).map(directText)
 }
 
+/** The full (non-compact) label of one window row. */
+function windowLabel(row) {
+  return directText(row?.children?.[0]?.children?.[0])
+}
+
 /** The first node carrying one `data-dsh-global-tps` marker. */
 function marker(tree, value) {
   return findAll(tree, node => node?.props?.['data-dsh-global-tps'] === value)[0]
@@ -776,7 +836,7 @@ const SHIPPED_FILES = [
 
 await check('the manifest declares the frozen package identity', () => {
   assert.equal(manifest.name, 'dsh-global-tps')
-  assert.equal(manifest.version, '0.4.0-rc.1')
+  assert.equal(manifest.version, '0.5.0-rc.1')
   assert.equal(manifest.private, false, 'the package must be publicly publishable')
   assert.equal(manifest.type, 'module')
   assert.equal(manifest.license, 'GPL-3.0-or-later')
@@ -1004,7 +1064,8 @@ try {
     assert.equal(mount.route.auth, 'anonymous')
     assert.equal(typeof mount.route.handler, 'function')
     assert.equal(typeof mount.waterfall, 'function')
-    assert.deepEqual(mount.state.effects.map(effect => effect.label), ['dsh-global-tps: state route'])
+    assert.deepEqual(mount.state.effects.map(effect => effect.label),
+      ['dsh-global-tps: state route', 'dsh-global-tps: rate persistence'])
   })
 
   await check('the route disposer removes the registration', () => {
@@ -1027,14 +1088,22 @@ try {
     assert.deepEqual(Object.keys(payload).sort(),
       ['cacheRead', 'coverage', 'inflight', 'input', 'output', 'sessions', 'updatedAt'])
     for (const series of ['output', 'input', 'cacheRead']) {
-      assert.deepEqual(Object.keys(payload[series]).sort(), ['h1', 'm1', 'm10', 's3'])
+      assert.deepEqual(Object.keys(payload[series]).sort(), ['d1', 'd7', 'h1', 'm1', 'm10', 's3'])
       for (const value of Object.values(payload[series])) assert.equal(typeof value, 'number')
     }
     assert.equal(typeof payload.sessions, 'number', 'sessions must be a count, not a list')
     assert.equal(payload.sessions, 0)
     assert.equal(payload.inflight, 0)
     assert.equal(payload.updatedAt, clock)
-    assert.deepEqual(Object.keys(payload.coverage).sort(), ['abortedWithoutUsage', 'uptimeMs', 'usageStreams'])
+    assert.deepEqual(Object.keys(payload.coverage).sort(), [
+      'abortedWithoutUsage', 'observationStartedAt', 'persistence', 'restoredFromDisk',
+      'savedAt', 'uptimeMs', 'usageStreams',
+    ])
+    assert.equal(payload.coverage.persistence, 'unavailable',
+      'a context with no profile data directory disables persistence')
+    assert.equal(payload.coverage.restoredFromDisk, false)
+    assert.equal(payload.coverage.savedAt, null)
+    assert.equal(payload.coverage.observationStartedAt, BASE)
 
     const head = routeReply(mount, 'HEAD')
     assert.equal(head.status, 200)
@@ -1051,12 +1120,12 @@ try {
   await check('a young Host divides by uptime and reports its whole history', async () => {
     clock = BASE + 500
     const mount = mountHost()
-    assert.deepEqual(mount.snapshot().output, { s3: 0, m1: 0, m10: 0, h1: 0 })
+    assert.deepEqual(mount.snapshot().output, { s3: 0, m1: 0, m10: 0, h1: 0, d1: 0, d7: 0 })
     assert.equal(mount.snapshot().coverage.uptimeMs, 500)
     await feed(mount, [{ type: 'text-delta', text: 'abcd' }])
     const payload = mount.snapshot()
     // One token over 0.5 s of uptime: every window divides by 0.5, not by its width.
-    assert.deepEqual(payload.output, { s3: 2, m1: 2, m10: 2, h1: 2 })
+    assert.deepEqual(payload.output, { s3: 2, m1: 2, m10: 2, h1: 2, d1: 2, d7: 2 })
     assert.equal(payload.coverage.uptimeMs, 500)
   })
 
@@ -1068,9 +1137,9 @@ try {
       { type: 'usage', usage: { outputTokens: 10, inputTokens: 7, cacheReadTokens: 3 } },
     ])
     const payload = mount.snapshot()
-    assert.deepEqual(payload.output, { s3: 3.33, m1: 1, m10: 1, h1: 1 })
-    assert.deepEqual(payload.input, { s3: 2.33, m1: 0.7, m10: 0.7, h1: 0.7 })
-    assert.deepEqual(payload.cacheRead, { s3: 1, m1: 0.3, m10: 0.3, h1: 0.3 })
+    assert.deepEqual(payload.output, { s3: 3.33, m1: 1, m10: 1, h1: 1, d1: 1, d7: 1 })
+    assert.deepEqual(payload.input, { s3: 2.33, m1: 0.7, m10: 0.7, h1: 0.7, d1: 0.7, d7: 0.7 })
+    assert.deepEqual(payload.cacheRead, { s3: 1, m1: 0.3, m10: 0.3, h1: 0.3, d1: 0.3, d7: 0.3 })
     assert.equal(payload.coverage.usageStreams, 1)
     assert.equal(payload.coverage.abortedWithoutUsage, 0)
     assert.equal(payload.inflight, 0)
@@ -1091,7 +1160,7 @@ try {
     assert.deepEqual(seen, chunks, 'the wrapper must re-emit chunks unmodified')
     const payload = mount.snapshot()
     // 1 + 2 + 3 tokens over the 3 s window.
-    assert.deepEqual(payload.output, { s3: 2, m1: 0.3, m10: 0.3, h1: 0.3 })
+    assert.deepEqual(payload.output, { s3: 2, m1: 0.3, m10: 0.3, h1: 0.3, d1: 0.3, d7: 0.3 })
     assert.equal(payload.coverage.usageStreams, 0)
     assert.equal(payload.coverage.abortedWithoutUsage, 1, 'an ended stream without usage is counted')
   })
@@ -1101,7 +1170,7 @@ try {
     const mount = mountHost()
     await feed(mount, [{ type: 'usage', usage: { outputTokens: 9, inputTokens: 0, cacheReadTokens: 0 } }])
     const payload = mount.snapshot()
-    assert.deepEqual(payload.output, { s3: 3, m1: 0.3, m10: 0.3, h1: 0.3 })
+    assert.deepEqual(payload.output, { s3: 3, m1: 0.3, m10: 0.3, h1: 0.3, d1: 0.3, d7: 0.3 })
     assert.equal(payload.coverage.usageStreams, 1)
   })
 
@@ -1118,7 +1187,7 @@ try {
       { type: 'tool-call-delta', argumentsDelta: 'x'.repeat(400) },
     ])
     const payload = mount.snapshot()
-    assert.deepEqual(payload.output, { s3: 3.33, m1: 0.17, m10: 0.17, h1: 0.17 })
+    assert.deepEqual(payload.output, { s3: 3.33, m1: 0.17, m10: 0.17, h1: 0.17, d1: 0.17, d7: 0.17 })
     assert.equal(payload.coverage.usageStreams, 1)
     assert.equal(payload.coverage.abortedWithoutUsage, 0)
   })
@@ -1139,19 +1208,23 @@ try {
     await pending
     assert.equal((await iterator.next()).done, true)
     const payload = mount.snapshot()
-    assert.deepEqual(payload.output, { s3: 0, m1: 0, m10: 0, h1: 0 })
+    assert.deepEqual(payload.output, { s3: 0, m1: 0, m10: 0, h1: 0, d1: 0, d7: 0 })
     // The prompt lump is attributed to dispatch (40 s), not settlement (44 s):
     // the 3 s fine ring has already dropped it, while the 60 s window keeps it.
     assert.equal(payload.input.s3, 0)
     assert.equal(payload.input.m1, 0.68)
     assert.equal(payload.input.m10, 0.68)
     assert.equal(payload.input.h1, 0.68)
+    assert.equal(payload.input.d1, 0.68, 'the minute ring also books input at dispatch')
+    assert.equal(payload.input.d7, 0.68)
     assert.equal(payload.cacheRead.s3, 0)
     assert.equal(payload.cacheRead.m1, 0.27)
+    assert.equal(payload.cacheRead.d1, 0.27)
+    assert.equal(payload.cacheRead.d7, 0.27)
     assert.equal(payload.coverage.usageStreams, 1)
   })
 
-  await check('the four windows read separate ring spans over two hours of uptime', async () => {
+  await check('the six windows read separate ring spans over two hours of uptime', async () => {
     // A fractional second proves the coarse windows include the current partial
     // second instead of starting at the last completed boundary.
     clock = BASE + 7_200_450
@@ -1162,7 +1235,8 @@ try {
     clock = BASE + 7_200_450
     const payload = mount.snapshot()
     // 100 tokens now and 100 tokens two minutes ago.
-    assert.deepEqual(payload.output, { s3: 33.33, m1: 1.67, m10: 0.33, h1: 0.06 })
+    // 200 tokens in the minute ring over 7200.45 s of uptime.
+    assert.deepEqual(payload.output, { s3: 33.33, m1: 1.67, m10: 0.33, h1: 0.06, d1: 0.03, d7: 0.03 })
     assert.equal(payload.coverage.uptimeMs, 7_200_450)
   })
 
@@ -1170,11 +1244,333 @@ try {
     clock = BASE + 100_000
     const mount = mountHost()
     await feed(mount, [{ type: 'text-delta', text: 'x'.repeat(400) }])
-    assert.deepEqual(mount.snapshot().output, { s3: 33.33, m1: 1.67, m10: 1, h1: 1 })
+    assert.deepEqual(mount.snapshot().output, { s3: 33.33, m1: 1.67, m10: 1, h1: 1, d1: 1, d7: 1 })
     clock = BASE + 104_000
-    assert.deepEqual(mount.snapshot().output, { s3: 0, m1: 1.67, m10: 0.96, h1: 0.96 })
+    assert.deepEqual(mount.snapshot().output, { s3: 0, m1: 1.67, m10: 0.96, h1: 0.96, d1: 0.96, d7: 0.96 })
     clock = BASE + 161_000
-    assert.deepEqual(mount.snapshot().output, { s3: 0, m1: 0, m10: 0.62, h1: 0.62 })
+    assert.deepEqual(mount.snapshot().output, { s3: 0, m1: 0, m10: 0.62, h1: 0.62, d1: 0.62, d7: 0.62 })
+  })
+
+  await check('d1 and d7 divide by their own min(window, uptime) denominators', async () => {
+    // Two days of uptime: the minute ring's single 3600-token lump is divided by
+    // 86400 for d1 but by the full 172800 s uptime for d7.
+    clock = BASE + 2 * 86_400_000
+    const mount = mountHost()
+    await feed(mount, [{ type: 'usage', usage: { outputTokens: 3_600 } }])
+    let payload = mount.snapshot()
+    assert.equal(payload.output.d1, 0.04, '3600 tokens / min(86400, 172800)')
+    assert.equal(payload.output.d7, 0.02, '3600 tokens / min(604800, 172800)')
+
+    // Four days: the data is still inside the 7-day window but outside the day.
+    clock = BASE + 4 * 86_400_000
+    payload = mount.snapshot()
+    assert.equal(payload.output.d1, 0, 'a day-old lump must leave d1')
+    assert.equal(payload.output.d7, 0.01, 'the same lump is 3600 / 345600 for d7')
+
+    // Nine days: the lump has left the 7-day ring as well.
+    clock = BASE + 9 * 86_400_000
+    payload = mount.snapshot()
+    assert.equal(payload.output.d7, 0, 'a nine-day-old lump must leave d7')
+  })
+
+  await check('the minute window includes the current partial minute', async () => {
+    // 90 s of uptime is one full minute plus 30 s of the second; a completed-
+    // minute-only sweep would report zero.
+    clock = BASE + 90_000
+    const mount = mountHost()
+    await feed(mount, [{ type: 'usage', usage: { outputTokens: 90 } }])
+    const payload = mount.snapshot()
+    assert.equal(payload.output.d1, 1, 'the partial current minute must be included')
+    assert.equal(payload.output.d7, 1)
+  })
+
+  await check('output settlement rescales every touched minute slot on the minute ring', async () => {
+    clock = BASE + 200_000
+    const mount = mountHost()
+    // Two 10-token shaped estimates in two different minute slots, then an exact
+    // 300-token usage: the minute ring must rescale both slots (300 total).
+    const source = async function* source() {
+      yield { type: 'text-delta', text: 'x'.repeat(40) }
+      clock = BASE + 260_000
+      yield { type: 'text-delta', text: 'x'.repeat(40) }
+      yield { type: 'usage', usage: { outputTokens: 300 } }
+    }
+    await feed(mount, source())
+    // 300 s of uptime: an unrescaled 20-token shape would read 0.07.
+    clock = BASE + 300_000
+    const payload = mount.snapshot()
+    assert.equal(payload.output.d1, 1, 'the touched minute slots must sum to exactly outputTokens')
+    assert.equal(payload.output.d7, 1)
+  })
+
+  await check('input and cacheRead fall back to the current minute past seven days', async () => {
+    // Dispatch at day 8 and settle at day 16: both the minute dispatch slot and
+    // the coarse hour slot have revolved, so the lumps land on the current
+    // minute, where d1/d7 (and m1/h1) still see them.
+    clock = BASE + 8 * 86_400_000
+    const mount = mountHost()
+    const source = async function* source() {
+      yield { type: 'text-delta', text: 'abcd' }
+      clock = BASE + 16 * 86_400_000
+      yield { type: 'usage', usage: { outputTokens: 1, inputTokens: 604_800, cacheReadTokens: 1_209_600 } }
+    }
+    await feed(mount, source())
+    const payload = mount.snapshot()
+    assert.equal(payload.input.d1, 7, '604800 tokens / min(86400, 16 d)')
+    assert.equal(payload.input.d7, 1, '604800 tokens / min(604800, 16 d)')
+    assert.equal(payload.input.m1, 10_080, 'the coarse ring also falls back to now')
+    assert.equal(payload.input.h1, 168)
+    assert.equal(payload.cacheRead.d1, 14)
+    assert.equal(payload.cacheRead.d7, 2)
+  })
+
+  await check('the data directory resolves from the env override, then the profile context', () => {
+    const ctx = { get: () => ({ dir: '/profiles/web' }) }
+    assert.equal(host.resolveDataDirectory(ctx, { DSH_GLOBAL_TPS_DATA_DIR: '/override' }), '/override')
+    assert.equal(host.resolveDataDirectory(ctx, {}), join('/profiles/web', 'data', 'dsh-global-tps'))
+    assert.equal(host.resolveDataDirectory({ get: () => undefined }, {}), undefined)
+  })
+
+  await check('the rate history round-trips through gzip and flushes only when dirty', async () => {
+    const dir = makeDataDir()
+    const paths = ratePaths(dir)
+    const timers = captureFlushTimers()
+    process.env.DSH_GLOBAL_TPS_DATA_DIR = dir
+    const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
+    let mount
+    try {
+      clock = BASE + 10_000
+      mount = mountHost()
+      const initial = mount.snapshot()
+      assert.equal(initial.coverage.persistence, 'ok')
+      assert.equal(initial.coverage.restoredFromDisk, false)
+      assert.equal(initial.coverage.savedAt, null)
+      assert.equal(timers.timers.length, 1, 'persistence must arm exactly one flush timer')
+      assert.equal(timers.timers[0].ms, 60_000, 'the flush cadence drifted')
+
+      // A clean history performs no I/O at all.
+      timers.timers[0].fn()
+      await pause(30)
+      assert.equal(existsSync(paths.main), false, 'a clean history must not create the file')
+
+      await feed(mount, [
+        { type: 'text-delta', text: 'abcdefgh' },
+        { type: 'usage', usage: { outputTokens: 10, inputTokens: 7, cacheReadTokens: 3 } },
+      ])
+      timers.timers[0].fn()
+      await pause(60)
+      assert.equal(existsSync(paths.main), true, 'a dirty history must flush')
+      const firstSec = Math.floor((BASE + 10_000) / 1_000)
+      const firstMin = Math.floor((BASE + 10_000) / MINUTE_MS)
+      const first = readRateFile(paths.main)
+      assert.deepEqual(Object.keys(first), ['v', 'savedAt', 'observationStartedAt', 'seconds', 'minutes'])
+      assert.equal(first.v, 1)
+      assert.equal(first.savedAt, BASE + 10_000)
+      assert.equal(first.observationStartedAt, BASE)
+      assert.deepEqual(first.seconds, [[firstSec, 10, 7, 3]])
+      assert.deepEqual(first.minutes, [[firstMin, 10, 7, 3]])
+      assert.equal(statSync(paths.main).mode & 0o777, 0o600, 'the rate file must be 0600')
+      assert.equal(statSync(dir).mode & 0o777, 0o700, 'the data directory must be 0700')
+
+      // Advancing time without new buckets must not rewrite (savedAt stays put).
+      clock = BASE + 70_000
+      timers.timers[0].fn()
+      await pause(30)
+      assert.equal(readRateFile(paths.main).savedAt, BASE + 10_000, 'a clean tick must not save')
+
+      // A new bucket marks it dirty again.
+      await feed(mount, [{ type: 'usage', usage: { outputTokens: 4 } }])
+      timers.timers[0].fn()
+      await pause(60)
+      const secondSec = Math.floor((BASE + 70_000) / 1_000)
+      const secondMin = Math.floor((BASE + 70_000) / MINUTE_MS)
+      const second = readRateFile(paths.main)
+      assert.equal(second.savedAt, BASE + 70_000)
+      assert.deepEqual(second.seconds, [[firstSec, 10, 7, 3], [secondSec, 4, 0, 0]])
+      assert.deepEqual(second.minutes, [[firstMin, 10, 7, 3], [secondMin, 4, 0, 0]])
+
+      // Dispose writes synchronously, without waiting for the timer.
+      await feed(mount, [{ type: 'text-delta', text: 'abcd' }])
+      mount.dispose()
+      assert.equal(timers.timers[0].cleared, true, 'dispose must clear the flush timer')
+      const final = readRateFile(paths.main)
+      assert.deepEqual(final.seconds.at(-1), [secondSec, 5, 0, 0], 'the estimate must flush on dispose')
+    } finally {
+      timers.restore()
+      delete process.env.DSH_GLOBAL_TPS_DATA_DIR
+      if (mount !== undefined) mount.dispose()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  await check('a restart restores the long windows and counts downtime in the denominators', async () => {
+    const dir = makeDataDir()
+    process.env.DSH_GLOBAL_TPS_DATA_DIR = dir
+    let firstMount
+    let secondMount
+    try {
+      clock = BASE + 10_000
+      firstMount = mountHost()
+      await feed(firstMount, [{ type: 'usage', usage: { outputTokens: 10, inputTokens: 7, cacheReadTokens: 3 } }])
+      firstMount.dispose()
+
+      clock = BASE + 130_000
+      const restarted = await import('./index.js?restart=1')
+      secondMount = mountHost({ plugin: restarted })
+      const restored = secondMount.snapshot()
+      assert.equal(restored.coverage.restoredFromDisk, true)
+      assert.equal(restored.coverage.observationStartedAt, BASE, 'restore must keep the earlier start')
+      assert.equal(restored.coverage.uptimeMs, 130_000, 'downtime belongs to the observation age')
+      assert.equal(restored.coverage.savedAt, BASE + 10_000)
+      // 10 tokens over 130 s of observation: the older second slot is outside
+      // the 1-minute window but inside every longer one.
+      assert.equal(restored.output.s3, 0, 'the fine ring is deliberately not persisted')
+      assert.equal(restored.output.m1, 0)
+      assert.equal(restored.output.m10, 0.08)
+      assert.equal(restored.output.h1, 0.08)
+      assert.equal(restored.output.d1, 0.08)
+      assert.equal(restored.output.d7, 0.08)
+      assert.equal(restored.input.d1, 0.05)
+      assert.equal(restored.cacheRead.d1, 0.02)
+
+      // A fresh delta divides the 3 s rate by 3 s of observation, not by zero.
+      await feed(secondMount, [{ type: 'text-delta', text: 'abcd' }])
+      const live = secondMount.snapshot()
+      assert.equal(live.output.s3, 0.33)
+      assert.equal(live.output.m1, 0.02, 'only the new second slot is in the 1-minute window')
+      assert.equal(live.output.m10, 0.08)
+    } finally {
+      delete process.env.DSH_GLOBAL_TPS_DATA_DIR
+      if (firstMount !== undefined) firstMount.dispose()
+      if (secondMount !== undefined) secondMount.dispose()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  await check('a corrupt main file falls back to the backup, and both corrupt boots empty', async () => {
+    const dir = makeDataDir()
+    const paths = ratePaths(dir)
+    process.env.DSH_GLOBAL_TPS_DATA_DIR = dir
+    try {
+      // Two generations: the backup then holds the first one only.
+      clock = BASE + 10_000
+      let mount = mountHost()
+      await feed(mount, [{ type: 'usage', usage: { outputTokens: 10 } }])
+      mount.dispose()
+      clock = BASE + 20_000
+      mount = mountHost()
+      await feed(mount, [{ type: 'usage', usage: { outputTokens: 20 } }])
+      mount.dispose()
+      assert.equal(existsSync(paths.backup), true)
+
+      writeFileSync(paths.main, Buffer.from('not a gzip envelope'))
+      clock = BASE + 30_000
+      mount = mountHost()
+      const fromBackup = mount.snapshot()
+      assert.equal(fromBackup.coverage.restoredFromDisk, true)
+      assert.equal(fromBackup.output.h1, 0.33, 'the backup holds only the first 10 tokens')
+      assert.equal(fromBackup.output.m1, 0.33, 'a young observation divides every window by its age')
+
+      // The next save must not copy the still-corrupt main over the good
+      // backup before the replacement lands.
+      await feed(mount, [{ type: 'usage', usage: { outputTokens: 5 } }])
+      mount.dispose()
+      const keptBackup = readRateFile(paths.backup)
+      const firstSec = Math.floor((BASE + 10_000) / 1_000)
+      assert.equal(keptBackup.savedAt, BASE + 10_000, 'the good backup generation must survive the save')
+      assert.deepEqual(keptBackup.seconds, [[firstSec, 10, 0, 0]],
+        'a corrupt main must not overwrite the recovery copy')
+      assert.equal(readRateFile(paths.main).savedAt, BASE + 30_000, 'the new main must still be written')
+
+      writeFileSync(paths.main, Buffer.from('corrupt again'))
+      writeFileSync(paths.backup, Buffer.from('also corrupt'))
+      clock = BASE + 40_000
+      mount = mountHost()
+      const empty = mount.snapshot()
+      assert.equal(empty.coverage.restoredFromDisk, false, 'corrupt files must boot empty')
+      assert.deepEqual(empty.output, { s3: 0, m1: 0, m10: 0, h1: 0, d1: 0, d7: 0 })
+      assert.equal(empty.coverage.persistence, 'ok', 'a corrupt file must still be overwritten later')
+      mount.dispose()
+    } finally {
+      delete process.env.DSH_GLOBAL_TPS_DATA_DIR
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  await check('load and save drop future and expired buckets', async () => {
+    const dir = makeDataDir()
+    const paths = ratePaths(dir)
+    process.env.DSH_GLOBAL_TPS_DATA_DIR = dir
+    try {
+      clock = BASE + 8 * 86_400_000
+      const nowSec = Math.floor(clock / 1_000)
+      const nowMin = Math.floor(clock / MINUTE_MS)
+      const payload = {
+        v: 1,
+        savedAt: clock,
+        observationStartedAt: BASE,
+        seconds: [
+          [nowSec - 10, 100, 0, 0],
+          [nowSec + 10, 999, 0, 0],
+          [nowSec - 3_605, 50, 0, 0],
+        ],
+        minutes: [
+          [nowMin - 10, 1_000_000, 0, 0],
+          [nowMin + 10, 999_000, 0, 0],
+          [nowMin - 10_085, 50_000, 0, 0],
+        ],
+      }
+      writeFileSync(paths.main, gzipSync(Buffer.from(JSON.stringify(payload))))
+      const mount = mountHost()
+      const restored = mount.snapshot()
+      assert.equal(restored.coverage.restoredFromDisk, true)
+      assert.equal(restored.output.h1, 0.03, 'future and expired second buckets must be dropped')
+      assert.equal(restored.output.d1, 11.57, 'only the recent minute bucket survives')
+      assert.equal(restored.output.d7, 1.65)
+
+      // A save prunes as well: none of the dropped slots may reappear.
+      await feed(mount, [{ type: 'usage', usage: { outputTokens: 5 } }])
+      mount.dispose()
+      const saved = readRateFile(paths.main)
+      for (const [slot] of saved.seconds) {
+        assert.ok(slot <= nowSec && nowSec - slot < 3_600, `second slot ${slot} is outside retention`)
+      }
+      for (const [slot] of saved.minutes) {
+        assert.ok(slot <= nowMin && nowMin - slot < 10_080, `minute slot ${slot} is outside retention`)
+      }
+      assert.equal(saved.observationStartedAt, BASE)
+    } finally {
+      delete process.env.DSH_GLOBAL_TPS_DATA_DIR
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  await check('a missing or unwritable data directory degrades without failing boot', async () => {
+    clock = BASE + 2_000
+    const mount = mountHost()
+    const payload = mount.snapshot()
+    assert.equal(payload.coverage.persistence, 'unavailable')
+    await feed(mount, [{ type: 'usage', usage: { outputTokens: 1 } }])
+    assert.equal(mount.snapshot().output.d1, 0.5, 'rates must still work in memory')
+    mount.dispose()
+
+    const dir = makeDataDir()
+    const blocker = join(dir, 'file')
+    writeFileSync(blocker, 'x')
+    process.env.DSH_GLOBAL_TPS_DATA_DIR = join(blocker, 'nested')
+    let broken
+    try {
+      clock = BASE + 1_000
+      broken = mountHost()
+      const state = broken.snapshot()
+      assert.equal(state.coverage.persistence, 'error')
+      assert.equal(typeof state.coverage.persistenceError, 'string')
+      broken.dispose()
+    } finally {
+      delete process.env.DSH_GLOBAL_TPS_DATA_DIR
+      if (broken !== undefined) broken.dispose()
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   await check('inflight, live Sessions, and abandonment coverage move together', async () => {
@@ -1281,7 +1677,7 @@ await check('the client plugin declares the placement services, the footer entry
   )
 })
 
-await check('the block renders nothing until the first snapshot and then the transposed 3x4 matrix', async () => {
+await check('the block renders nothing until the first snapshot and then the transposed 3x6 matrix', async () => {
   const ui = bootClient()
   assert.equal(ui.instance.tree, null, 'the footer must not flash an empty matrix')
   await settle()
@@ -1301,12 +1697,20 @@ await check('the block renders nothing until the first snapshot and then the tra
     assert.ok(renderedText(head).includes(label), `the column header is missing "${label}"`)
   }
   const rows = findAll(ui.instance.tree, node => node?.props?.className === 'dgt-row')
-  assert.equal(rows.length, 4, 'one row per window')
-  assert.deepEqual(rows.map(row => directText(row.children[0])), ['3s', '1m', '10m', '1h'], 'window rows drifted or reordered')
+  assert.equal(rows.length, 6, 'one row per window')
+  assert.deepEqual(rows.map(windowLabel), ['3s', '1m', '10m', '1h', '1 day', '7 days'],
+    'window rows drifted or reordered')
+  assert.deepEqual(
+    rows.map(row => directText(row.children[0].children[1])),
+    ['3s', '1m', '10m', '1h', '1d', '7d'],
+    'the compact window labels drifted',
+  )
   assert.deepEqual(rowCells(rows[0]), ['3.3', '1.2', '0.5'], '3s row formatting drifted')
   assert.deepEqual(rowCells(rows[1]), ['13', '4', '2'], '1m row formatting drifted')
   assert.deepEqual(rowCells(rows[2]), ['250', '40', '20'], '10m row formatting drifted')
   assert.deepEqual(rowCells(rows[3]), ['1.2k', '400', '200'], '1h row formatting drifted')
+  assert.deepEqual(rowCells(rows[4]), ['4.8k', '160', '80'], '1 day row formatting drifted')
+  assert.deepEqual(rowCells(rows[5]), ['12k', '400', '200'], '7 days row formatting drifted')
   const summary = findAll(ui.instance.tree, node => node?.props?.className === 'dgt-sum')[0]
   assert.equal(directText(summary), '⚡ 3.3 tok/s · 2 sessions')
 })
@@ -1338,9 +1742,9 @@ await check('clicking opens the full matrix card; Escape and outside clicks clos
   assert.deepEqual(JSON.parse(JSON.stringify(card.props.style)), { left: '12px', bottom: '206px', width: '280px' })
   const cardText = renderedText(card)
   assert.ok(cardText.includes('Global token speed'))
-  assert.ok(cardText.includes('3 / 60 / 600 / 3600 s'))
+  assert.ok(cardText.includes('3 / 60 / 600 / 3600 / 86400 / 604800 s'))
   assert.ok(cardText.includes('Uncached input'))
-  assert.equal(findAll(card, node => node?.props?.className === 'dgt-card-row').length, 4, 'the card shows one row per window')
+  assert.equal(findAll(card, node => node?.props?.className === 'dgt-card-row').length, 6, 'the card shows one row per window')
   assert.deepEqual(
     findAll(card, node => node?.props?.className === 'dgt-card-col').map(renderedText),
     ['Output', 'Uncached input', 'Cached input'],
@@ -1348,11 +1752,11 @@ await check('clicking opens the full matrix card; Escape and outside clicks clos
   )
   assert.deepEqual(
     findAll(card, node => node?.props?.className === 'dgt-card-row').map(row => directText(row.children[0])),
-    ['3s', '1m', '10m', '1h'],
+    ['3s', '1m', '10m', '1h', '1 day', '7 days'],
     'the card must keep the window rows in order',
   )
-  // Three metric cells in each of the four window rows.
-  assert.equal(findAll(card, node => node?.props?.className === 'dgt-num').length, 12)
+  // Three metric cells in each of the six window rows.
+  assert.equal(findAll(card, node => node?.props?.className === 'dgt-num').length, 18)
   const trigger = findAll(ui.instance.tree, node => node?.props?.['data-dgt-trigger'] !== undefined)[0]
   assert.equal(trigger.props['aria-expanded'], 'true')
   assert.equal(trigger.props['aria-controls'], card.props.id)
@@ -1405,6 +1809,7 @@ await check('malformed route payloads keep the last good reading on screen', asy
     { output: SNAPSHOT.output, input: SNAPSHOT.input },
     { ...SNAPSHOT, cacheRead: { s3: 0.5 } },
     { ...SNAPSHOT, output: { s3: 1 } },
+    { ...SNAPSHOT, output: { ...SNAPSHOT.output, d7: undefined } },
     { ...SNAPSHOT, sessions: '2' },
   ]
   for (const data of malformed) {
@@ -1434,13 +1839,13 @@ await check('same-reading ticks do not re-render the block', async () => {
   const renders = ui.instance.renders
   const summary = () => directText(findAll(ui.instance.tree, node => node?.props?.className === 'dgt-sum')[0])
   const before = summary()
-  // Every change is below the display precision, so the 12 cells and the
+  // Every change is below the display precision, so the 18 cells and the
   // summary are identical even though the raw floats and updatedAt moved.
   const nudged = {
     ...SNAPSHOT,
-    output: { s3: 3.331, m1: 12.61, m10: 250.1, h1: 1200.1 },
-    input: { s3: 1.201, m1: 4.001, m10: 40.01, h1: 400.1 },
-    cacheRead: { s3: 0.501, m1: 2.001, m10: 20.01, h1: 200.1 },
+    output: { s3: 3.331, m1: 12.61, m10: 250.1, h1: 1200.1, d1: 4800.1, d7: 12000.1 },
+    input: { s3: 1.201, m1: 4.001, m10: 40.01, h1: 400.1, d1: 160.1, d7: 400.1 },
+    cacheRead: { s3: 0.501, m1: 2.001, m10: 20.01, h1: 200.1, d1: 80.1, d7: 200.1 },
     updatedAt: SNAPSHOT.updatedAt + 300,
   }
   ui.fetchLog.handler = async () => ({ ok: true, json: async () => nudged })
@@ -1448,6 +1853,16 @@ await check('same-reading ticks do not re-render the block', async () => {
   await settle()
   assert.equal(summary(), before)
   assert.equal(ui.instance.renders, renders, 'a same-display tick must not re-render')
+
+  // A change only in a long window is display-visible and must repaint.
+  ui.fetchLog.handler = async () => ({
+    ok: true,
+    json: async () => ({ ...SNAPSHOT, output: { ...SNAPSHOT.output, d7: 20_000 } }),
+  })
+  ui.intervalLog.intervals[0].fn()
+  await settle()
+  assert.equal(summary(), before, 'a long-window change must not touch the summary')
+  assert.ok(ui.instance.renders > renders, 'sameReading must compare the 1 day and 7 days cells')
 
   ui.fetchLog.handler = async () => ({ ok: true, json: async () => ({ ...SNAPSHOT, output: { ...SNAPSHOT.output, s3: 4.44 } }) })
   ui.intervalLog.intervals[0].fn()
@@ -1457,13 +1872,13 @@ await check('same-reading ticks do not re-render the block', async () => {
 })
 
 await check('the poll runs every 300 ms, skips hidden tabs, aborts, and cleans up', async () => {
-  const ui = bootClient({ data: { ...SNAPSHOT, output: { s3: 4, m1: 4, m10: 4, h1: 4 } } })
+  const ui = bootClient({ data: { ...SNAPSHOT, output: { s3: 4, m1: 4, m10: 4, h1: 4, d1: 4, d7: 4 } } })
   await settle()
   assert.equal(ui.intervalLog.intervals.length, 1)
   assert.equal(ui.intervalLog.intervals[0].ms, 300, 'the poll period drifted')
   assert.equal(ui.fetchLog.calls.length, 1)
 
-  ui.fetchLog.handler = async () => ({ ok: true, json: async () => ({ ...SNAPSHOT, output: { s3: 20, m1: 20, m10: 20, h1: 20 } }) })
+  ui.fetchLog.handler = async () => ({ ok: true, json: async () => ({ ...SNAPSHOT, output: { s3: 20, m1: 20, m10: 20, h1: 20, d1: 20, d7: 20 } }) })
   ui.intervalLog.intervals[0].fn()
   await settle()
   assert.equal(ui.fetchLog.calls.length, 2, 'the interval must poll')
@@ -1682,7 +2097,7 @@ await check('a live order change disposes the old registration and registers the
 
   // The module-level reading survived the re-registration: a poll tick after
   // the change feeds the freshly mounted block.
-  ui.fetchLog.handler = async () => ({ ok: true, json: async () => ({ ...SNAPSHOT, output: { s3: 5.5, m1: 5.5, m10: 5.5, h1: 5.5 } }) })
+  ui.fetchLog.handler = async () => ({ ok: true, json: async () => ({ ...SNAPSHOT, output: { s3: 5.5, m1: 5.5, m10: 5.5, h1: 5.5, d1: 5.5, d7: 5.5 } }) })
   ui.intervalLog.intervals[0].fn()
   await settle()
   const remounted = ui.react.mount(second.component, { wide: true, t: ui.t })
@@ -1727,6 +2142,11 @@ await check('the stylesheet uses only --dsw tokens and the tiered layout rules',
   assert.ok(css.includes('container-type: inline-size'), 'the block lost its container query context')
   assert.ok(css.includes('@container (max-width: 209.99px)'), 'the compact tier is missing')
   assert.ok(css.includes('@container (max-width: 129.99px)'), 'the one-line tier is missing')
+  assert.ok(css.includes('.dgt-window-short { display: none; }'), 'the compact window-label rule is missing')
+  assert.ok(css.includes('.dgt-label-full, .dgt-window-full { display: none; }'),
+    'the compact tier must hide the full window labels')
+  assert.ok(css.includes('.dgt-label-short, .dgt-window-short { display: inline; }'),
+    'the compact tier must show the short window labels')
   assert.ok(css.includes('.dgt-root[data-dgt-placement="above"] .dgt-block { flex: 0 0 100%; order: -1; }'),
     'the own-row full-width flex/order rule is missing')
   assert.ok(css.includes(':where(:has(> [data-slot="sidebar.footer.action"] .dgt-root[data-dgt-placement="above"])) { flex-wrap: wrap; align-content: flex-start; }'),
@@ -1772,7 +2192,7 @@ await check('the README describes the sidebar surface, the route, and the caveat
     'sidebar.footer.action',
     'above the Settings row',
     '36 px chip',
-    '3 s, 1 min, 10 min, and 1 h',
+    '3 s, 1 min, 10 min, 1 h, 1 day, and 7 days',
     'Uncached input',
     'Cached input',
     'GET /dsh-global-tps/state.json',
@@ -1793,7 +2213,12 @@ await check('the README describes the sidebar surface, the route, and the caveat
     'Host restart',
     'Focus moves into the card',
     '×',
-    'module observation age',
+    'observation age',
+    'rates.json.gz',
+    'DSH_GLOBAL_TPS_DATA_DIR',
+    '0600',
+    'observationStartedAt',
+    'persistence',
   ]) {
     assert.ok(readme.includes(needle), `README.md is missing "${needle}"`)
   }
@@ -1806,7 +2231,7 @@ await check('the Chinese README covers the same surface, schema, and caveats', (
     'sidebar.footer.action',
     '侧边栏底部',
     '36px',
-    '3 秒、1 分钟、10 分钟和 1 小时',
+    '3 秒、1 分钟、10 分钟、1 小时、1 天和 7 天',
     '非缓存输入',
     '缓存输入',
     'GET /dsh-global-tps/state.json',
@@ -1826,6 +2251,11 @@ await check('the Chinese README covers the same surface, schema, and caveats', (
     '禁用',
     '重启 Host',
     '**×**',
+    'rates.json.gz',
+    'DSH_GLOBAL_TPS_DATA_DIR',
+    '0600',
+    'observationStartedAt',
+    'persistence',
   ]) {
     assert.ok(readme.includes(needle), `README.zh.md is missing "${needle}"`)
   }
@@ -1844,6 +2274,8 @@ await check('CONTRACT.md freezes the sidebar entry, the route schema, and the ho
     '@deepseek-ai/dsh-client-ui-sidebar', '@deepseek-ai/dsh-client-ui-settings',
     'settings.section', 'plugins.bundle.config', 'configForms', 'ownRow', 'footerOrder',
     'volatile', 'configForms.get(\'global-tps\')', 'dsh-global-tps', '-9999', 'inline-only',
+    'd1', 'd7', 'rates.json.gz', 'DSH_GLOBAL_TPS_DATA_DIR', '0600',
+    'observationStartedAt', 'restoredFromDisk',
   ]) {
     assert.ok(contract.includes(needle), `CONTRACT.md is missing "${needle}"`)
   }

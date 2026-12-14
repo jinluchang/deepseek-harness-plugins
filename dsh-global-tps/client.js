@@ -31,12 +31,18 @@ window.__ModuleLoader__.load({
     /** Stable id the trigger points at with `aria-controls`. */
     const CARD_ID = 'dsh-global-tps-card'
 
-    /** Window rows of the Host snapshot, with the short row label each renders. */
+    /**
+     * Window rows of the Host snapshot, with the full and compact row labels.
+     * The long windows use `1d`/`7d` at the compact tier so the window column
+     * stays legible; the card always draws the full labels.
+     */
     const WINDOWS = [
-      { key: 's3', label: '3s' },
-      { key: 'm1', label: '1m' },
-      { key: 'm10', label: '10m' },
-      { key: 'h1', label: '1h' },
+      { key: 's3', label: '3s', short: '3s' },
+      { key: 'm1', label: '1m', short: '1m' },
+      { key: 'm10', label: '10m', short: '10m' },
+      { key: 'h1', label: '1h', short: '1h' },
+      { key: 'd1', label: '1 day', short: '1d' },
+      { key: 'd7', label: '7 days', short: '7d' },
     ]
 
     /** Metric columns: snapshot field, full label key, abbreviated label key. */
@@ -129,16 +135,17 @@ window.__ModuleLoader__.load({
       '@media (hover: hover) { .dgt-block:hover { background: var(--dsw-alias-interactive-bg-hover); border-radius: var(--dsw-radius-sm); } }',
       '.dgt-body { display: block; }',
       '.dgt-matrix { display: block; }',
-      '.dgt-head, .dgt-row { display: grid; grid-template-columns: minmax(0, 0.9fr) repeat(3, minmax(0, 1fr)); column-gap: 4px; }',
+      '.dgt-head, .dgt-row { display: grid; grid-template-columns: minmax(0, 1fr) repeat(3, minmax(0, 1fr)); column-gap: 4px; }',
       '.dgt-head { color: var(--dsw-alias-label-secondary); font-size: 10px; line-height: 14px; align-items: start; }',
       '.dgt-row { align-items: baseline; }',
       '.dgt-num { text-align: right; font-variant-numeric: tabular-nums; }',
       '.dgt-col { min-width: 0; text-align: right; overflow-wrap: anywhere; }',
       '.dgt-window { color: var(--dsw-alias-label-secondary); }',
+      '.dgt-window-short { display: none; }',
       '.dgt-label-short { display: none; }',
       '.dgt-summary { display: none; }',
       '.dgt-sum { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }',
-      '@container (max-width: 209.99px) { .dgt-body { font-size: 10px; line-height: 15px; } .dgt-head, .dgt-row { column-gap: 3px; } .dgt-label-full { display: none; } .dgt-label-short { display: inline; } }',
+      '@container (max-width: 209.99px) { .dgt-body { font-size: 10px; line-height: 15px; } .dgt-head, .dgt-row { column-gap: 3px; } .dgt-label-full, .dgt-window-full { display: none; } .dgt-label-short, .dgt-window-short { display: inline; } }',
       '@container (max-width: 129.99px) { .dgt-matrix { display: none; } .dgt-summary { display: block; } }',
       '.dgt-chip { flex: none; display: grid; place-items: center; width: 36px; height: 36px; margin: 2px; padding: 0; border: 0; border-radius: var(--dsw-radius-md); background: transparent; color: var(--dsw-alias-label-primary); font: inherit; font-size: 16px; line-height: 1; cursor: pointer; }',
       '.dgt-chip[aria-expanded="true"] { background: var(--dsw-alias-interactive-bg-hover); }',
@@ -293,13 +300,20 @@ window.__ModuleLoader__.load({
       return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
     }
 
-    /** Coerce one snapshot window to its four counters. */
+    /** Coerce one snapshot window to its six counters. */
     function windowOf(source) {
       const source_ = source !== null && typeof source === 'object' ? source : {}
-      return { s3: rate(source_.s3), m1: rate(source_.m1), m10: rate(source_.m10), h1: rate(source_.h1) }
+      return {
+        s3: rate(source_.s3),
+        m1: rate(source_.m1),
+        m10: rate(source_.m10),
+        h1: rate(source_.h1),
+        d1: rate(source_.d1),
+        d7: rate(source_.d7),
+      }
     }
 
-    /** Whether one series carries all four finite window rates. */
+    /** Whether one series carries all six finite window rates. */
     function isSeries(source) {
       return source !== null && typeof source === 'object' && !Array.isArray(source)
         && WINDOWS.every(window => typeof source[window.key] === 'number' && Number.isFinite(source[window.key]))
@@ -402,7 +416,7 @@ window.__ModuleLoader__.load({
 
     /**
      * Windows × metrics matrix at the block's full and abbreviated tiers:
-     * metric columns, one window row each, so the four windows read top to
+     * metric columns, one window row each, so the windows read top to
      * bottom and the three rates sit side by side.
      */
     function matrix(t, current) {
@@ -413,7 +427,9 @@ window.__ModuleLoader__.load({
             h('span', { className: 'dgt-label-full' }, t(metric.label)),
             h('span', { className: 'dgt-label-short' }, t(metric.short))))),
         ...WINDOWS.map(window => h('span', { key: window.key, className: 'dgt-row' },
-          h('span', { className: 'dgt-window' }, window.label),
+          h('span', { className: 'dgt-window' },
+            h('span', { className: 'dgt-window-full' }, window.label),
+            h('span', { className: 'dgt-window-short' }, window.short)),
           ...METRICS.map(metric => h('span', { key: metric.key, className: 'dgt-num' },
             formatRate(current[metric.key][window.key]))))))
     }
@@ -433,7 +449,7 @@ window.__ModuleLoader__.load({
         h('div', { key: 'title', className: 'dgt-card-title' },
           h('span', { className: 'dgt-card-heading' },
             h('span', null, t('title')),
-            h('span', { className: 'dgt-card-sub' }, '3 / 60 / 600 / 3600 s')),
+            h('span', { className: 'dgt-card-sub' }, '3 / 60 / 600 / 3600 / 86400 / 604800 s')),
           h('button', {
             key: 'close',
             type: 'button',

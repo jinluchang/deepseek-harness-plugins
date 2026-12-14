@@ -10,6 +10,8 @@
    1 分钟     34.5         12.0        4.0
   10 分钟      210           64         21
    1 小时     1200          320        105
+    1 天       4800          160         80
+   7 天      12000          400        200
 ```
 
 区块只读，插件不提供 agent 工具，也不提供斜杠命令。它唯一的设置——区块在侧边栏底部的位置——位于插件自己的**插件**详情页上。两个半边共享的协议格式冻结在 [CONTRACT.md](CONTRACT.md)。
@@ -20,9 +22,9 @@
 
 在侧边栏底部、**设置**行上方，位于 `sidebar.footer.action` 列表（`global-tps`，默认 order `-10`）。原生侧边栏与设置操作保持不变。
 
-- **宽侧边栏：** 显示 3×4 矩阵的区块——三列分别是输出、非缓存输入与缓存输入的每秒 Token 数，四行分别是 3 秒、1 分钟、10 分钟和 1 小时窗口。区块按自身宽度而不是视口宽度自适应：达到 210px 时显示完整矩阵与完整列标签（列较窄时允许换行）；130–209px 时保留列标题与四行窗口，并把列标签换成缩写（`出` / `入` / `缓存`）；低于 130px 时折叠为一行 `⚡ {tps} tok/s · {sessions} 个会话`，使用 3 秒输出速率与活跃会话数。
+- **宽侧边栏：** 显示 3×6 矩阵的区块——三列分别是输出、非缓存输入与缓存输入的每秒 Token 数，六行分别是 3 秒、1 分钟、10 分钟、1 小时、1 天和 7 天窗口。区块按自身宽度而不是视口宽度自适应：达到 210px 时显示完整矩阵与完整列标签（列较窄时允许换行）；130–209px 时保留列标题与六行窗口，并把列标签换成缩写（`出` / `入` / `缓存`），长窗口标签换成 `1d` / `7d`；低于 130px 时折叠为一行 `⚡ {tps} tok/s · {sessions} 个会话`，使用 3 秒输出速率与活跃会话数。
 - **窄栏：** 侧边栏收起到 56px 窄栏时，同一条目变成一个 36px 的 `⚡` 图标。
-- **卡片：** 点击区块或图标会打开一个固定定位的卡片，显示完整矩阵、标题以及 `3 / 60 / 600 / 3600 s` 说明。打开时焦点移入卡片；按 `Escape` 或点击可见的 **×** 按钮会关闭卡片并把焦点还给触发按钮；点击外部或收起侧边栏也会关闭。
+- **卡片：** 点击区块或图标会打开一个固定定位的卡片，显示完整矩阵、标题以及 `3 / 60 / 600 / 3600 / 86400 / 604800 s` 说明。打开时焦点移入卡片；按 `Escape` 或点击可见的 **×** 按钮会关闭卡片并把焦点还给触发按钮；点击外部或收起侧边栏也会关闭。
 
 默认情况下，区块在底部操作区顶部独占一整行，共享的底部行因此会把区块换行放到其他插件卡片（例如首行为 Balance 的 cost meter）上方。关闭 **在底部区域独占一行** 后，区块不再强制独占一行，而是按配置的 **底部顺序** 注册到共享行（数值越小越靠前）；不过该行仍可能把后续条目（包括 cost meter 自己的堆叠）换行到后面。开启 **独占一行** 时，区块始终以固定顺序最先注册，**底部顺序** 被忽略。
 
@@ -41,24 +43,40 @@
 
 - Host 半边包装进程级的 `llm/stream` 瀑布，因此能观察每个进程内会话的模型调用（含子代理会话）。输出曲线由 `text-delta`、`reasoning-delta` 和 `tool-call-delta` 的参数文本按 `字符数 / 4` 实时成形，并在结算时按提供方精确报告的 `TokenUsage.outputTokens` 重新缩放，因此曲线平滑而总量精确。
 - `inputTokens`（已经是非缓存提示词数量）与 `cacheReadTokens` 是只有结算时才报告的请求侧整块用量；它们被记到请求**派发**的时刻，也就是这些提示词 Token 被消耗的时刻。`cacheWriteTokens` 不计入。
-- 两个内存环保存这些桶：细环 24 × 125ms（正好 3 秒），粗环 3600 × 1 秒（正好 1 小时）。`s3` 读细环；`m1`、`m10`、`h1` 扫描粗环，并包含当前尚未结束的那一秒。速率的分母是 `min(窗口, 运行时长)`，因此刚加载的模块报告已观察历史的完整结果，而不是零。
+- 三个内存环保存这些桶：细环 24 × 125ms（正好 3 秒），粗环 3600 × 1 秒（正好 1 小时），分钟环 10080 × 1 分钟（正好 7 天）。`s3` 读细环；`m1`、`m10`、`h1` 扫描粗环；`d1` 求和最近 1440 个分钟槽，`d7` 求和最近 10080 个。每个窗口都包含当前尚未结束的桶。速率的分母是 `min(窗口, 观察时长)`；启用持久化后，观察时长从最早的持久化起点算起，因此窗口内的停机时间按零速率计入。分钟环刻意使用分钟分辨率而不是把秒环拉长：7 天历史只占约 236 KiB。
 - 只读 JSON 快照通过回环 Web 监听器提供：`GET /dsh-global-tps/state.json`，`auth: 'anonymous'`：
 
   ```json
   {
-    "output": { "s3": 33.33, "m1": 1.67, "m10": 0.33, "h1": 0.06 },
-    "input": { "s3": 0, "m1": 1.25, "m10": 1.25, "h1": 1.25 },
-    "cacheRead": { "s3": 0, "m1": 0.5, "m10": 0.5, "h1": 0.5 },
+    "output": { "s3": 33.33, "m1": 1.67, "m10": 0.33, "h1": 0.06, "d1": 0.03, "d7": 0.03 },
+    "input": { "s3": 0, "m1": 1.25, "m10": 1.25, "h1": 1.25, "d1": 0.02, "d7": 0.02 },
+    "cacheRead": { "s3": 0, "m1": 0.5, "m10": 0.5, "h1": 0.5, "d1": 0.01, "d7": 0.01 },
     "inflight": 1,
     "sessions": 2,
     "updatedAt": 1760000000000,
-    "coverage": { "usageStreams": 12, "abortedWithoutUsage": 1, "uptimeMs": 600000 }
+    "coverage": {
+      "usageStreams": 12, "abortedWithoutUsage": 1, "uptimeMs": 600000,
+      "observationStartedAt": 1760000000000, "restoredFromDisk": true,
+      "savedAt": 1760000060000, "persistence": "ok"
+    }
   }
   ```
 
-  `GET` 与 `HEAD` 返回 `200`，并带 `cache-control: no-store`；其他方法返回 `405` 和 `Allow: GET, HEAD`。所有速率都是每秒 Token 数并保留两位小数；三个序列是互不重叠的提供方桶；`sessions` 是数量而不是列表；`coverage.usageStreams` 统计带提供方用量的流，`coverage.abortedWithoutUsage` 统计未带用量就结束的流，`coverage.uptimeMs` 是分母使用的模块观察时长——从插件模块被求值起算，而不是 Host 进程自身的年龄。
+  `GET` 与 `HEAD` 返回 `200`，并带 `cache-control: no-store`；其他方法返回 `405` 和 `Allow: GET, HEAD`。所有速率都是每秒 Token 数并保留两位小数；三个序列是互不重叠的提供方桶；`sessions` 是数量而不是列表；`coverage.usageStreams` 统计带提供方用量的流，`coverage.abortedWithoutUsage` 统计未带用量就结束的流，`coverage.uptimeMs` 是分母使用的观察时长——从本进程启动与持久化起点中更早者算起，而不是 Host 进程自身的年龄。`coverage.observationStartedAt` 给出该起点，`restoredFromDisk` 表示环是否由速率文件恢复，`savedAt` 是最后一次成功保存（或恢复文件里的时间戳），`persistence` 为 `ok`、`unavailable` 或 `error`，并可能带 `persistenceError`。
 - Client 半边通过一个模块级 store 每 300 毫秒轮询该路由，每次开始新请求前中止上一个请求，`document.hidden` 为真时跳过，并在失败期间保留上一次读数。store 位于模块级，因此侧边栏收起（宽内容卸载）不会重置读数。
-- 数值保存在内存中，Host 重启后清零。路由只读，不提供任何写入路径。
+- 粗环（1 秒）与分钟环会持久化，因此 `m1`/`m10`/`h1`/`d1`/`d7` 能跨重启保留；3 秒细环不持久化，`s3` 会重新开始。速率文件位于当前 profile 的数据目录：`<profile 目录>/data/dsh-global-tps/rates.json.gz`（目录 `0700`，文件 `0600`），是一个稀疏 gzip JSON 文档，只保存非零桶：
+
+  ```json
+  {
+    "v": 1,
+    "savedAt": 1760000060000,
+    "observationStartedAt": 1760000000000,
+    "seconds": [[1760000000, 10, 7, 3]],
+    "minutes": [[29333333, 10, 7, 3]]
+  }
+  ```
+
+  保存是原子操作（先写 `rates.json.gz.tmp` 再改名），并保留上一份可用文件为 `rates.json.gz.bak` 供一代回退；加载时依次尝试主文件、备份，再退回空历史，绝不导致启动失败。每 60 秒最多保存一次且只在有变化的桶时保存，销毁时再同步保存一次，因此崩溃最多丢失约一分钟历史。加载与保存都会按 1 小时 / 7 天环保留期裁剪，并丢弃时钟偏移造成的未来槽位。只保存 1 秒与 1 分钟粒度的 Token 计数——不保存消息内容、会话 ID 或提示词。由于有保留期上限，文件通常只有几十 KB，含备份也不超过约 1 MB。可用 `DSH_GLOBAL_TPS_DATA_DIR` 覆盖目录（离线测试即如此）；解析不到目录或目录不可写时，插件继续在内存中运行并在 `coverage.persistence` 中报告。重置历史就是在 Host 停止时删除该文件。
 
 ## 注意事项
 
@@ -68,7 +86,7 @@
 - **外部子代理后端不计入。** claude-code、codex、ACP 不经过 Host 模型流，其 Token 不会进入 `llm/stream`。
 - **数值是全局的，不区分会话。** 所有进程内会话写入同一组环，快照不提供按会话的拆分。
 - **底部顺序仅在内联时生效。** 开启 **独占一行** 时，条目以固定的最小顺序（`-9999`）注册；已保存的底部顺序会保留，其输入框在关闭独占一行之前保持禁用。
-- 历史范围受环周期限制：不会保留超过一小时的数据。
+- **长窗口按分钟分辨率且受观察时长约束。** 输入/缓存整块跳变会让 `1 天` 与 `7 天` 行以一分钟为步长移动（包含当前不完整的分钟），输出也按该分辨率成形。历史能跨重启保留，但在积累足够观察时长之前，两行都读作“自开始以来”——`1 天` 需要一天的观察时长，`7 天` 需要整周，之后才是真正的尾随窗口（停机时间以零速率计入分母）。
 - 路由匿名但只读，且不含消息内容。Web 监听器默认绑定回环；把 profile 暴露到回环之外后，任何被准入的客户端都能读取该快照。
 - 没有命令行或无头显示，也没有按会话的配置；唯一的设置是本插件包的侧边栏位置。
 
@@ -85,11 +103,11 @@ dsh plugin --profile web add link:"$PWD/dsh-global-tps"
 除本地检出外，该插件包也可以不经注册表分发：在本目录运行 `npm pack` 会生成一个本地 tarball，可经绝对路径（或 `https:` URL）安装。本仓库不会向 npm 注册表发布任何内容。
 
 ```sh
-npm pack    # -> dsh-global-tps-0.4.0-rc.1.tgz (local only; nothing is published)
+npm pack    # -> dsh-global-tps-0.5.0-rc.1.tgz (local only; nothing is published)
 ```
 
 ```js
-plugin_manager({ action: "install_bundle", target: "/abs/path/dsh-global-tps-0.4.0-rc.1.tgz" })
+plugin_manager({ action: "install_bundle", target: "/abs/path/dsh-global-tps-0.5.0-rc.1.tgz" })
 ```
 
 ## 校验
@@ -98,7 +116,7 @@ plugin_manager({ action: "install_bundle", target: "/abs/path/dsh-global-tps-0.4
 DSH_HARNESS_CHECKOUT=/path/to/deepseek-harness node dsh-global-tps/verify.mjs
 ```
 
-该套件是封闭式的：它会解析 manifest 与插件包补丁（使用检出中的 js-yaml；不可用时明确跳过），把真实的 `index.js` `apply()` 挂到假 Host context 与受控时钟上（假会话存储、瀑布、Web 服务器、settings 与 fiber），再在 VM 中挂载真实的 `client.js`，配以假的 `window.__ModuleLoader__`、React（含 `useSyncExternalStore`、`useCallback` 与 effect）、fetch、定时器和 `document`。它用假 chunk 驱动瀑布，断言输出曲线、精确用量重缩放、派发时记账的输入/缓存、四个窗口、运行时长分母、窗口老化、进行中流与活跃会话数、放弃覆盖计数、真实的 schemastery `Config` 与受保护的 settings 策略；随后断言侧边栏注册、位置单元格的渲染/保存/重置/只读状态、实时销毁并重新注册的路径、词典、样式约束，并做渲染冒烟测试（矩阵、窄栏图标、点击打开卡片、Escape 与外部点击关闭）。它从不启动 Host，也不写文件。`DSH_HARNESS_CHECKOUT` 是可选的：不设置时补丁与 `Config` 检查会明确跳过，其余检查照常运行。
+该套件是封闭式的：它会解析 manifest 与插件包补丁（使用检出中的 js-yaml；不可用时明确跳过），把真实的 `index.js` `apply()` 挂到假 Host context 与受控时钟上（假会话存储、瀑布、Web 服务器、settings 与 fiber），再在 VM 中挂载真实的 `client.js`，配以假的 `window.__ModuleLoader__`、React（含 `useSyncExternalStore`、`useCallback` 与 effect）、fetch、定时器和 `document`。它用假 chunk 驱动瀑布，断言输出曲线、精确用量重缩放、派发时记账的输入/缓存、六个窗口（含分钟环、`d1`/`d7` 分母、当前不完整分钟与超过七天派发的回退）、观察时长分母、窗口老化、进行中流与活跃会话数、放弃覆盖计数、真实的 schemastery `Config` 与受保护的 settings 策略；随后断言侧边栏注册、位置单元格的渲染/保存/重置/只读状态、实时销毁并重新注册的路径、词典、样式约束，并做渲染冒烟测试（矩阵、窄栏图标、点击打开卡片、Escape 与外部点击关闭）。持久化检查会在仓库 `tmp/` 下的临时目录中保存、恢复、破坏、裁剪并模拟重启，结束后删除该目录，不会写其他位置。它从不启动 Host。`DSH_HARNESS_CHECKOUT` 是可选的：不设置时补丁与 `Config` 检查会明确跳过，其余检查照常运行。
 
 ## 文件
 
