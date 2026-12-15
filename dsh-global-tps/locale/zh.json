@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "全局 Token 速度",
-    "description": "在侧边栏底部新增一个紧凑区块，显示所有运行中会话（含子代理会话）的全局 Token 吞吐：输出、非缓存输入与缓存输入的每秒 Token 数，覆盖 3 秒、1 分钟、10 分钟、1 小时、1 天和 7 天窗口。区块位于“设置”上方；侧边栏收起到 56px 窄栏时变成一个 36px 图标，点击可展开完整矩阵卡片。Host 在 /dsh-global-tps/state.json 提供 JSON 快照，浏览器每秒轮询约三次。1 秒环与 1 分钟环的历史按 profile 持久化到一个很小的 gzip 文件，因此长窗口可跨重启保留；3 秒环不持久化。外部子代理后端（claude-code、codex、ACP）不经过 Host 模型流，因此不计入。停用该 bundle 会移除区块和路由。不读取或保存消息内容；只有 1 秒与 1 分钟粒度的 Token 计数会写入 profile 数据目录，且路由只读、仅在回环监听器上应答。插件页还提供一个侧边栏位置设置单元格：一个默认开启的“在底部区域独占一行”开关和一个仅内联时生效、默认 -10 的底部槽位顺序，两者即时生效并保存在该行的配置中。",
+    "description": "在侧边栏底部新增一个紧凑区块，显示所有运行中会话（含子代理会话）的全局 Token 吞吐：输出、非缓存输入与缓存输入的每秒 Token 数，覆盖 3 秒、10 秒、1 分钟、10 分钟、1 小时、8 小时、1 天、7 天、30 天和 1 年窗口。区块位于“设置”上方；侧边栏收起到 56px 窄栏时变成一个 36px 图标，点击可展开完整矩阵卡片。Host 在 /dsh-global-tps/state.json 提供 JSON 快照，浏览器每秒轮询约三次。五个分辨率递增的环常驻内存以控制占用，五个环都会按 profile 持久化到一个很小的 gzip 文件，因此所有周期均可跨重启保留。外部子代理后端（claude-code、codex、ACP）不经过 Host 模型流，因此不计入。停用该 bundle 会移除区块和路由。不读取或保存消息内容；只有 Token 计数会写入 profile 数据目录，且路由只读、仅在回环监听器上应答。插件页还提供侧边栏位置设置单元格（默认开启的“在底部区域独占一行”开关和一个仅内联时生效、默认 -10 的底部槽位顺序）以及十个仅影响显示的周期开关（3 秒至 1 年，默认全部开启）；关闭只会隐藏浏览器中的行，所有周期仍会持续计算并保存。",
     "detail": "docs/DETAIL.zh.md"
   },
   "title": "全局 Token 速度",
@@ -26,6 +26,19 @@
   "config.order.unit": "槽位顺序",
   "config.order.inlineOnly": "仅在区块内联时生效。开启“独占一行”时区块始终最先注册，此值会保留供之后使用。",
   "config.order.default": "默认：-10",
+  "config.periods.heading": "显示周期",
+  "config.periods.description": "选择矩阵和卡片中显示哪些周期。所有周期仍会持续测量、计算并保存；关闭某项只会把它从当前浏览器显示中隐藏。",
+  "config.period.default": "默认：开启",
+  "config.period.s3.label": "3 秒",
+  "config.period.s10.label": "10 秒",
+  "config.period.m1.label": "1 分钟",
+  "config.period.m10.label": "10 分钟",
+  "config.period.h1.label": "1 小时",
+  "config.period.h8.label": "8 小时",
+  "config.period.d1.label": "1 天",
+  "config.period.d7.label": "7 天",
+  "config.period.d30.label": "30 天",
+  "config.period.y1.label": "1 年",
   "status.loading": "正在加载侧边栏位置…",
   "status.unavailable": "当前部署未提供 global-tps 设置命名空间，无法在此编辑位置。",
   "status.readOnly": "当前部署中这些值为只读。",

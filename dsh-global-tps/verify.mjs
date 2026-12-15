@@ -504,11 +504,35 @@ function captureFlushTimers() {
 
 /* ══ Client doubles ════════════════════════════════════════════════════════ */
 
+/** The ten period keys, ascending, and the ten display-toggle config fields. */
+const RATE_KEYS = ['s3', 's10', 'm1', 'm10', 'h1', 'h8', 'd1', 'd7', 'd30', 'y1']
+const SHOW_KEYS = [
+  'showS3', 'showS10', 'showM1', 'showM10', 'showH1',
+  'showH8', 'showD1', 'showD7', 'showD30', 'showY1',
+]
+const SHOW_DEFAULTS = Object.fromEntries(SHOW_KEYS.map(key => [key, true]))
+const uniformRates = value => Object.fromEntries(RATE_KEYS.map(key => [key, value]))
+const EN_PERIOD_LABELS = {
+  showS3: '3 seconds', showS10: '10 seconds', showM1: '1 minute', showM10: '10 minutes',
+  showH1: '1 hour', showH8: '8 hours', showD1: '1 day', showD7: '7 days',
+  showD30: '30 days', showY1: '1 year',
+}
+const enPeriodLabel = key => EN_PERIOD_LABELS[key]
+
 /** Snapshot fixture used by every Client render check. */
 const SNAPSHOT = {
-  output: { s3: 3.33, m1: 12.6, m10: 250, h1: 1200, d1: 4800, d7: 12000 },
-  input: { s3: 1.2, m1: 4, m10: 40, h1: 400, d1: 160, d7: 400 },
-  cacheRead: { s3: 0.5, m1: 2, m10: 20, h1: 200, d1: 80, d7: 200 },
+  output: {
+    s3: 3.33, s10: 8, m1: 12.6, m10: 250, h1: 1200,
+    h8: 5000, d1: 4800, d7: 12000, d30: 15000, y1: 20000,
+  },
+  input: {
+    s3: 1.2, s10: 3, m1: 4, m10: 40, h1: 400,
+    h8: 1500, d1: 160, d7: 400, d30: 500, y1: 600,
+  },
+  cacheRead: {
+    s3: 0.5, s10: 1, m1: 2, m10: 20, h1: 200,
+    h8: 700, d1: 80, d7: 200, d30: 250, y1: 300,
+  },
   inflight: 1,
   sessions: 2,
   updatedAt: 1760000000000,
@@ -607,7 +631,7 @@ function fakeSyncedRef(initial) {
 function fakeConfigForm() {
   const state = {
     status: 'ready',
-    value: { ownRow: true, footerOrder: -10 },
+    value: { ownRow: true, footerOrder: -10, ...SHOW_DEFAULTS },
     writable: true,
     revision: 4,
     accept: true,
@@ -723,7 +747,7 @@ function fakeClientContext() {
  */
 function bootClient({
   data = SNAPSHOT, language = 'en', wide = true, hidden = false,
-  ownRow = true, footerOrder = -10, config = true,
+  ownRow = true, footerOrder = -10, show = {}, config = true,
 } = {}) {
   const harness = createClientHarness()
   harness.document.hidden = hidden
@@ -732,7 +756,11 @@ function bootClient({
   ctx.state.language = language
   const refs = config === false
     ? undefined
-    : { ownRow: fakeSyncedRef(ownRow), footerOrder: fakeSyncedRef(footerOrder) }
+    : {
+      ownRow: fakeSyncedRef(ownRow),
+      footerOrder: fakeSyncedRef(footerOrder),
+      ...Object.fromEntries(SHOW_KEYS.map(key => [key, fakeSyncedRef(show[key] ?? true)])),
+    }
   harness.plugin.apply(ctx, refs)
   const registration = ctx.state.registered.find(entry => entry.options?.name === 'sidebar.footer.action')
   assert.ok(registration !== undefined, 'apply() must register the sidebar foot entry')
@@ -748,13 +776,17 @@ function bootClient({
  */
 function bootSettings({
   view = 'page', language = 'en', status = 'ready',
-  value = { ownRow: true, footerOrder: -10 }, writable = true, revision = 4, accept = true,
+  value = { ownRow: true, footerOrder: -10, ...SHOW_DEFAULTS }, writable = true, revision = 4, accept = true,
 } = {}) {
   const harness = createClientHarness()
   const ctx = fakeClientContext()
   ctx.state.language = language
   ctx.form.setSnapshot({ status, value, writable, revision, accept })
-  harness.plugin.apply(ctx, { ownRow: fakeSyncedRef(true), footerOrder: fakeSyncedRef(-10) })
+  harness.plugin.apply(ctx, {
+    ownRow: fakeSyncedRef(true),
+    footerOrder: fakeSyncedRef(-10),
+    ...Object.fromEntries(SHOW_KEYS.map(key => [key, fakeSyncedRef(true)])),
+  })
   const cell = ctx.state.registered.find(entry => entry.options?.name === 'plugins.bundle.config')
   assert.ok(cell !== undefined, 'apply() must register the keyed settings cell')
   const t = ctx.locale.bind(cell.options.locale)
@@ -940,6 +972,8 @@ await check('both locale files carry non-empty display metadata', () => {
   // The new setting has to be discoverable from the plugin card itself.
   assert.match(localeEn.meta.description, /Sidebar placement/u, 'the English metadata does not describe the setting')
   assert.match(localeZh.meta.description, /侧边栏位置/u, 'the Chinese metadata does not describe the setting')
+  assert.match(localeEn.meta.description, /period toggles/u, 'the English metadata does not describe the period toggles')
+  assert.match(localeZh.meta.description, /周期开关/u, 'the Chinese metadata does not describe the period toggles')
 })
 
 await check('both locale files declare a detail document that exists and is link-free', () => {
@@ -960,7 +994,15 @@ await check('the English and Chinese dictionaries are key-for-key identical', ()
     'config.description', 'config.heading', 'config.order.default', 'config.order.description',
     'config.order.inlineOnly', 'config.order.label', 'config.order.unit',
     'config.ownRow.default', 'config.ownRow.description',
-    'config.ownRow.label', 'error.invalidOrder', 'expand', 'input', 'inputShort',
+    'config.ownRow.label',
+    'config.period.d1.label', 'config.period.d30.label', 'config.period.d7.label',
+    'config.period.default',
+    'config.period.h1.label', 'config.period.h8.label',
+    'config.period.m1.label', 'config.period.m10.label',
+    'config.period.s10.label', 'config.period.s3.label',
+    'config.period.y1.label',
+    'config.periods.description', 'config.periods.heading',
+    'error.invalidOrder', 'expand', 'input', 'inputShort',
     'output', 'outputShort', 'reading.one', 'reading.other',
     'status.loading', 'status.readOnly', 'status.refused', 'status.saved', 'status.unavailable',
     'title',
@@ -1003,13 +1045,13 @@ await check('the host half declares the row id, the services, and the schema res
 })
 
 if (host.Config === undefined || host.schemaLibrary === undefined) {
-  skip('the real schemastery Config declares exactly the two volatile placement fields',
+  skip('the real schemastery Config declares the placement and period-display fields',
     'the schema library did not resolve (set DSH_HARNESS_CHECKOUT to a DSH checkout)')
 } else {
-  await check('the real schemastery Config declares exactly the two volatile placement fields', () => {
+  await check('the real schemastery Config declares the placement and period-display fields', () => {
     assert.equal(typeof host.schemaLibrary.object, 'function', 'the resolved library is not schemastery')
-    assert.deepEqual(Object.keys(host.Config.dict), ['ownRow', 'footerOrder'],
-      'the Config must declare exactly ownRow then footerOrder')
+    assert.deepEqual(Object.keys(host.Config.dict), ['ownRow', 'footerOrder', ...SHOW_KEYS],
+      'the Config must declare ownRow, footerOrder, then the ten show* fields')
 
     const ownRow = host.Config.dict.ownRow
     const footerOrder = host.Config.dict.footerOrder
@@ -1022,17 +1064,29 @@ if (host.Config === undefined || host.schemaLibrary === undefined) {
       [1, -9999, 9999],
       'the footerOrder bounds drifted',
     )
-    // Both fields must resolve as cosmokit volatile wrappers, not plain values:
-    // that is what the loader commits in place instead of remounting the row.
+    for (const key of SHOW_KEYS) {
+      const field = host.Config.dict[key]
+      assert.equal(field.meta.volatile, true, `${key} must be volatile: a remount would reset the TPS rings`)
+      assert.equal(field.meta.default, true, `${key} must default to on`)
+    }
+    // Every field must resolve as a cosmokit volatile wrapper, not a plain
+    // value: that is what the loader commits in place instead of remounting the row.
     const defaults = host.Config({})
     assert.equal(typeof defaults.ownRow?.get, 'function', 'ownRow did not resolve to a volatile wrapper')
     assert.equal(typeof defaults.footerOrder?.get, 'function', 'footerOrder did not resolve to a volatile wrapper')
     assert.equal(defaults.ownRow.get(), true)
     assert.equal(defaults.footerOrder.get(), -10)
+    for (const key of SHOW_KEYS) {
+      assert.equal(typeof defaults[key]?.get, 'function', `${key} did not resolve to a volatile wrapper`)
+      assert.equal(defaults[key].get(), true, `${key} must ship visible`)
+    }
 
-    const valid = host.Config({ ownRow: false, footerOrder: 25 })
+    const valid = host.Config({ ownRow: false, footerOrder: 25, showS3: false, showY1: false })
     assert.equal(valid.ownRow.get(), false)
     assert.equal(valid.footerOrder.get(), 25)
+    assert.equal(valid.showS3.get(), false)
+    assert.equal(valid.showY1.get(), false)
+    assert.equal(valid.showS10.get(), true)
     assert.equal(host.Config({ footerOrder: -9999 }).footerOrder.get(), -9999)
     assert.equal(host.Config({ footerOrder: 9999 }).footerOrder.get(), 9999)
 
@@ -1040,6 +1094,9 @@ if (host.Config === undefined || host.schemaLibrary === undefined) {
       assert.throws(() => host.Config({ footerOrder: bad }), `footerOrder accepted ${String(bad)}`)
     }
     assert.throws(() => host.Config({ ownRow: 'yes' }), 'ownRow accepted a non-boolean')
+    for (const key of SHOW_KEYS) {
+      assert.throws(() => host.Config({ [key]: 'yes' }), `${key} accepted a non-boolean`)
+    }
   })
 }
 
@@ -1088,7 +1145,8 @@ try {
     assert.deepEqual(Object.keys(payload).sort(),
       ['cacheRead', 'coverage', 'inflight', 'input', 'output', 'sessions', 'updatedAt'])
     for (const series of ['output', 'input', 'cacheRead']) {
-      assert.deepEqual(Object.keys(payload[series]).sort(), ['d1', 'd7', 'h1', 'm1', 'm10', 's3'])
+      assert.deepEqual(Object.keys(payload[series]).sort(),
+        ['d1', 'd30', 'd7', 'h1', 'h8', 'm1', 'm10', 's10', 's3', 'y1'])
       for (const value of Object.values(payload[series])) assert.equal(typeof value, 'number')
     }
     assert.equal(typeof payload.sessions, 'number', 'sessions must be a count, not a list')
@@ -1120,12 +1178,16 @@ try {
   await check('a young Host divides by uptime and reports its whole history', async () => {
     clock = BASE + 500
     const mount = mountHost()
-    assert.deepEqual(mount.snapshot().output, { s3: 0, m1: 0, m10: 0, h1: 0, d1: 0, d7: 0 })
+    assert.deepEqual(mount.snapshot().output, {
+      s3: 0, s10: 0, m1: 0, m10: 0, h1: 0, h8: 0, d1: 0, d7: 0, d30: 0, y1: 0,
+    })
     assert.equal(mount.snapshot().coverage.uptimeMs, 500)
     await feed(mount, [{ type: 'text-delta', text: 'abcd' }])
     const payload = mount.snapshot()
     // One token over 0.5 s of uptime: every window divides by 0.5, not by its width.
-    assert.deepEqual(payload.output, { s3: 2, m1: 2, m10: 2, h1: 2, d1: 2, d7: 2 })
+    assert.deepEqual(payload.output, {
+      s3: 2, s10: 2, m1: 2, m10: 2, h1: 2, h8: 2, d1: 2, d7: 2, d30: 2, y1: 2,
+    })
     assert.equal(payload.coverage.uptimeMs, 500)
   })
 
@@ -1137,9 +1199,15 @@ try {
       { type: 'usage', usage: { outputTokens: 10, inputTokens: 7, cacheReadTokens: 3 } },
     ])
     const payload = mount.snapshot()
-    assert.deepEqual(payload.output, { s3: 3.33, m1: 1, m10: 1, h1: 1, d1: 1, d7: 1 })
-    assert.deepEqual(payload.input, { s3: 2.33, m1: 0.7, m10: 0.7, h1: 0.7, d1: 0.7, d7: 0.7 })
-    assert.deepEqual(payload.cacheRead, { s3: 1, m1: 0.3, m10: 0.3, h1: 0.3, d1: 0.3, d7: 0.3 })
+    assert.deepEqual(payload.output, {
+      s3: 3.33, s10: 1, m1: 1, m10: 1, h1: 1, h8: 1, d1: 1, d7: 1, d30: 1, y1: 1,
+    })
+    assert.deepEqual(payload.input, {
+      s3: 2.33, s10: 0.7, m1: 0.7, m10: 0.7, h1: 0.7, h8: 0.7, d1: 0.7, d7: 0.7, d30: 0.7, y1: 0.7,
+    })
+    assert.deepEqual(payload.cacheRead, {
+      s3: 1, s10: 0.3, m1: 0.3, m10: 0.3, h1: 0.3, h8: 0.3, d1: 0.3, d7: 0.3, d30: 0.3, y1: 0.3,
+    })
     assert.equal(payload.coverage.usageStreams, 1)
     assert.equal(payload.coverage.abortedWithoutUsage, 0)
     assert.equal(payload.inflight, 0)
@@ -1160,7 +1228,9 @@ try {
     assert.deepEqual(seen, chunks, 'the wrapper must re-emit chunks unmodified')
     const payload = mount.snapshot()
     // 1 + 2 + 3 tokens over the 3 s window.
-    assert.deepEqual(payload.output, { s3: 2, m1: 0.3, m10: 0.3, h1: 0.3, d1: 0.3, d7: 0.3 })
+    assert.deepEqual(payload.output, {
+      s3: 2, s10: 0.6, m1: 0.3, m10: 0.3, h1: 0.3, h8: 0.3, d1: 0.3, d7: 0.3, d30: 0.3, y1: 0.3,
+    })
     assert.equal(payload.coverage.usageStreams, 0)
     assert.equal(payload.coverage.abortedWithoutUsage, 1, 'an ended stream without usage is counted')
   })
@@ -1170,7 +1240,9 @@ try {
     const mount = mountHost()
     await feed(mount, [{ type: 'usage', usage: { outputTokens: 9, inputTokens: 0, cacheReadTokens: 0 } }])
     const payload = mount.snapshot()
-    assert.deepEqual(payload.output, { s3: 3, m1: 0.3, m10: 0.3, h1: 0.3, d1: 0.3, d7: 0.3 })
+    assert.deepEqual(payload.output, {
+      s3: 3, s10: 0.9, m1: 0.3, m10: 0.3, h1: 0.3, h8: 0.3, d1: 0.3, d7: 0.3, d30: 0.3, y1: 0.3,
+    })
     assert.equal(payload.coverage.usageStreams, 1)
   })
 
@@ -1187,7 +1259,9 @@ try {
       { type: 'tool-call-delta', argumentsDelta: 'x'.repeat(400) },
     ])
     const payload = mount.snapshot()
-    assert.deepEqual(payload.output, { s3: 3.33, m1: 0.17, m10: 0.17, h1: 0.17, d1: 0.17, d7: 0.17 })
+    assert.deepEqual(payload.output, {
+      s3: 3.33, s10: 1, m1: 0.17, m10: 0.17, h1: 0.17, h8: 0.17, d1: 0.17, d7: 0.17, d30: 0.17, y1: 0.17,
+    })
     assert.equal(payload.coverage.usageStreams, 1)
     assert.equal(payload.coverage.abortedWithoutUsage, 0)
   })
@@ -1208,23 +1282,35 @@ try {
     await pending
     assert.equal((await iterator.next()).done, true)
     const payload = mount.snapshot()
-    assert.deepEqual(payload.output, { s3: 0, m1: 0, m10: 0, h1: 0, d1: 0, d7: 0 })
+    assert.deepEqual(payload.output, {
+      s3: 0, s10: 0, m1: 0, m10: 0, h1: 0, h8: 0, d1: 0, d7: 0, d30: 0, y1: 0,
+    })
     // The prompt lump is attributed to dispatch (40 s), not settlement (44 s):
-    // the 3 s fine ring has already dropped it, while the 60 s window keeps it.
+    // the 3 s window has dropped it, while the 10 s window and longer keep it.
     assert.equal(payload.input.s3, 0)
+    assert.equal(payload.input.s10, 3, 'the 10 s fine span includes the dispatch lump')
     assert.equal(payload.input.m1, 0.68)
     assert.equal(payload.input.m10, 0.68)
     assert.equal(payload.input.h1, 0.68)
+    assert.equal(payload.input.h8, 0.68)
     assert.equal(payload.input.d1, 0.68, 'the minute ring also books input at dispatch')
     assert.equal(payload.input.d7, 0.68)
+    assert.equal(payload.input.d30, 0.68)
+    assert.equal(payload.input.y1, 0.68)
     assert.equal(payload.cacheRead.s3, 0)
+    assert.equal(payload.cacheRead.s10, 1.2)
     assert.equal(payload.cacheRead.m1, 0.27)
+    assert.equal(payload.cacheRead.m10, 0.27)
+    assert.equal(payload.cacheRead.h1, 0.27)
+    assert.equal(payload.cacheRead.h8, 0.27)
     assert.equal(payload.cacheRead.d1, 0.27)
     assert.equal(payload.cacheRead.d7, 0.27)
+    assert.equal(payload.cacheRead.d30, 0.27)
+    assert.equal(payload.cacheRead.y1, 0.27)
     assert.equal(payload.coverage.usageStreams, 1)
   })
 
-  await check('the six windows read separate ring spans over two hours of uptime', async () => {
+  await check('the ten windows read separate ring spans over two hours of uptime', async () => {
     // A fractional second proves the coarse windows include the current partial
     // second instead of starting at the last completed boundary.
     clock = BASE + 7_200_450
@@ -1235,8 +1321,12 @@ try {
     clock = BASE + 7_200_450
     const payload = mount.snapshot()
     // 100 tokens now and 100 tokens two minutes ago.
-    // 200 tokens in the minute ring over 7200.45 s of uptime.
-    assert.deepEqual(payload.output, { s3: 33.33, m1: 1.67, m10: 0.33, h1: 0.06, d1: 0.03, d7: 0.03 })
+    // The 3 s and 10 s windows see only the newest 100 tokens; the 1 min and
+    // 10 min second ring and the longer rings see both events.
+    assert.deepEqual(payload.output, {
+      s3: 33.33, s10: 10, m1: 1.67, m10: 0.33, h1: 0.06, h8: 0.03,
+      d1: 0.03, d7: 0.03, d30: 0.03, y1: 0.03,
+    })
     assert.equal(payload.coverage.uptimeMs, 7_200_450)
   })
 
@@ -1244,11 +1334,17 @@ try {
     clock = BASE + 100_000
     const mount = mountHost()
     await feed(mount, [{ type: 'text-delta', text: 'x'.repeat(400) }])
-    assert.deepEqual(mount.snapshot().output, { s3: 33.33, m1: 1.67, m10: 1, h1: 1, d1: 1, d7: 1 })
+    assert.deepEqual(mount.snapshot().output, {
+      s3: 33.33, s10: 10, m1: 1.67, m10: 1, h1: 1, h8: 1, d1: 1, d7: 1, d30: 1, y1: 1,
+    })
     clock = BASE + 104_000
-    assert.deepEqual(mount.snapshot().output, { s3: 0, m1: 1.67, m10: 0.96, h1: 0.96, d1: 0.96, d7: 0.96 })
+    assert.deepEqual(mount.snapshot().output, {
+      s3: 0, s10: 10, m1: 1.67, m10: 0.96, h1: 0.96, h8: 0.96, d1: 0.96, d7: 0.96, d30: 0.96, y1: 0.96,
+    })
     clock = BASE + 161_000
-    assert.deepEqual(mount.snapshot().output, { s3: 0, m1: 0, m10: 0.62, h1: 0.62, d1: 0.62, d7: 0.62 })
+    assert.deepEqual(mount.snapshot().output, {
+      s3: 0, s10: 0, m1: 0, m10: 0.62, h1: 0.62, h8: 0.62, d1: 0.62, d7: 0.62, d30: 0.62, y1: 0.62,
+    })
   })
 
   await check('d1 and d7 divide by their own min(window, uptime) denominators', async () => {
@@ -1303,10 +1399,10 @@ try {
     assert.equal(payload.output.d7, 1)
   })
 
-  await check('input and cacheRead fall back to the current minute past seven days', async () => {
-    // Dispatch at day 8 and settle at day 16: both the minute dispatch slot and
-    // the coarse hour slot have revolved, so the lumps land on the current
-    // minute, where d1/d7 (and m1/h1) still see them.
+  await check('input and cacheRead fall back to the current slot past their ring spans', async () => {
+    // Dispatch at day 8 and settle at day 16: every ring that was live at day 8
+    // has revolved, so the lumps land on the current slot in each wider ring,
+    // where d1/d7 (and m1/h1) still see them.
     clock = BASE + 8 * 86_400_000
     const mount = mountHost()
     const source = async function* source() {
@@ -1318,7 +1414,7 @@ try {
     const payload = mount.snapshot()
     assert.equal(payload.input.d1, 7, '604800 tokens / min(86400, 16 d)')
     assert.equal(payload.input.d7, 1, '604800 tokens / min(604800, 16 d)')
-    assert.equal(payload.input.m1, 10_080, 'the coarse ring also falls back to now')
+    assert.equal(payload.input.m1, 10_080, 'the second ring also falls back to now')
     assert.equal(payload.input.h1, 168)
     assert.equal(payload.cacheRead.d1, 14)
     assert.equal(payload.cacheRead.d7, 2)
@@ -1360,15 +1456,22 @@ try {
       timers.timers[0].fn()
       await pause(60)
       assert.equal(existsSync(paths.main), true, 'a dirty history must flush')
+      const firstFine = Math.floor((BASE + 10_000) / 125)
       const firstSec = Math.floor((BASE + 10_000) / 1_000)
       const firstMin = Math.floor((BASE + 10_000) / MINUTE_MS)
+      const firstTenMin = Math.floor((BASE + 10_000) / 600_000)
+      const firstSixHour = Math.floor((BASE + 10_000) / 21_600_000)
       const first = readRateFile(paths.main)
-      assert.deepEqual(Object.keys(first), ['v', 'savedAt', 'observationStartedAt', 'seconds', 'minutes'])
-      assert.equal(first.v, 1)
+      assert.deepEqual(Object.keys(first), ['v', 'savedAt', 'observationStartedAt', 'rings'])
+      assert.deepEqual(Object.keys(first.rings), ['fine', 'seconds', 'minutes', 'tenMinutes', 'sixHours'])
+      assert.equal(first.v, 2)
       assert.equal(first.savedAt, BASE + 10_000)
       assert.equal(first.observationStartedAt, BASE)
-      assert.deepEqual(first.seconds, [[firstSec, 10, 7, 3]])
-      assert.deepEqual(first.minutes, [[firstMin, 10, 7, 3]])
+      assert.deepEqual(first.rings.fine, [[firstFine, 10, 7, 3]])
+      assert.deepEqual(first.rings.seconds, [[firstSec, 10, 7, 3]])
+      assert.deepEqual(first.rings.minutes, [[firstMin, 10, 7, 3]])
+      assert.deepEqual(first.rings.tenMinutes, [[firstTenMin, 10, 7, 3]])
+      assert.deepEqual(first.rings.sixHours, [[firstSixHour, 10, 7, 3]])
       assert.equal(statSync(paths.main).mode & 0o777, 0o600, 'the rate file must be 0600')
       assert.equal(statSync(dir).mode & 0o777, 0o700, 'the data directory must be 0700')
 
@@ -1382,19 +1485,29 @@ try {
       await feed(mount, [{ type: 'usage', usage: { outputTokens: 4 } }])
       timers.timers[0].fn()
       await pause(60)
+      const secondFine = Math.floor((BASE + 70_000) / 125)
       const secondSec = Math.floor((BASE + 70_000) / 1_000)
       const secondMin = Math.floor((BASE + 70_000) / MINUTE_MS)
       const second = readRateFile(paths.main)
       assert.equal(second.savedAt, BASE + 70_000)
-      assert.deepEqual(second.seconds, [[firstSec, 10, 7, 3], [secondSec, 4, 0, 0]])
-      assert.deepEqual(second.minutes, [[firstMin, 10, 7, 3], [secondMin, 4, 0, 0]])
+      // The fine ring spans only 10 s, so the first bucket has already aged out
+      // at 70 s while the longer rings still retain it.
+      assert.deepEqual(second.rings.fine, [[secondFine, 4, 0, 0]])
+      assert.deepEqual(second.rings.seconds, [[firstSec, 10, 7, 3], [secondSec, 4, 0, 0]])
+      assert.deepEqual(second.rings.minutes, [[firstMin, 10, 7, 3], [secondMin, 4, 0, 0]])
+      assert.deepEqual(second.rings.tenMinutes, [[firstTenMin, 14, 7, 3]])
+      assert.deepEqual(second.rings.sixHours, [[firstSixHour, 14, 7, 3]])
 
       // Dispose writes synchronously, without waiting for the timer.
       await feed(mount, [{ type: 'text-delta', text: 'abcd' }])
       mount.dispose()
       assert.equal(timers.timers[0].cleared, true, 'dispose must clear the flush timer')
       const final = readRateFile(paths.main)
-      assert.deepEqual(final.seconds.at(-1), [secondSec, 5, 0, 0], 'the estimate must flush on dispose')
+      assert.deepEqual(final.rings.fine.at(-1), [secondFine, 5, 0, 0], 'the estimate must flush on dispose')
+      assert.deepEqual(final.rings.seconds.at(-1), [secondSec, 5, 0, 0])
+      assert.deepEqual(final.rings.minutes.at(-1), [secondMin, 5, 0, 0])
+      assert.deepEqual(final.rings.tenMinutes.at(-1), [firstTenMin, 15, 7, 3])
+      assert.deepEqual(final.rings.sixHours.at(-1), [firstSixHour, 15, 7, 3])
     } finally {
       timers.restore()
       delete process.env.DSH_GLOBAL_TPS_DATA_DIR
@@ -1422,9 +1535,10 @@ try {
       assert.equal(restored.coverage.observationStartedAt, BASE, 'restore must keep the earlier start')
       assert.equal(restored.coverage.uptimeMs, 130_000, 'downtime belongs to the observation age')
       assert.equal(restored.coverage.savedAt, BASE + 10_000)
-      // 10 tokens over 130 s of observation: the older second slot is outside
-      // the 1-minute window but inside every longer one.
-      assert.equal(restored.output.s3, 0, 'the fine ring is deliberately not persisted')
+      // 10 tokens over 130 s of observation: the old bucket is outside the
+      // 10 s fine span and the 1-minute window, but inside every longer one.
+      assert.equal(restored.output.s3, 0, 'the old fine bucket is outside the 10 s span')
+      assert.equal(restored.output.s10, 0)
       assert.equal(restored.output.m1, 0)
       assert.equal(restored.output.m10, 0.08)
       assert.equal(restored.output.h1, 0.08)
@@ -1439,6 +1553,42 @@ try {
       assert.equal(live.output.s3, 0.33)
       assert.equal(live.output.m1, 0.02, 'only the new second slot is in the 1-minute window')
       assert.equal(live.output.m10, 0.08)
+    } finally {
+      delete process.env.DSH_GLOBAL_TPS_DATA_DIR
+      if (firstMount !== undefined) firstMount.dispose()
+      if (secondMount !== undefined) secondMount.dispose()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  await check('a restart restores the fine 10 s ring as well as every longer ring', async () => {
+    const dir = makeDataDir()
+    process.env.DSH_GLOBAL_TPS_DATA_DIR = dir
+    let firstMount
+    let secondMount
+    try {
+      clock = BASE + 10_000
+      firstMount = mountHost()
+      await feed(firstMount, [{ type: 'usage', usage: { outputTokens: 10, inputTokens: 7, cacheReadTokens: 3 } }])
+      firstMount.dispose()
+
+      // Restart half a second later: the old 125 ms bucket is still inside the
+      // 10 s fine ring, so s3 and s10 must both come back from disk.
+      clock = BASE + 10_500
+      const restarted = await import('./index.js?restart-fine=1')
+      secondMount = mountHost({ plugin: restarted })
+      const restored = secondMount.snapshot()
+      assert.equal(restored.coverage.restoredFromDisk, true)
+      assert.equal(restored.coverage.observationStartedAt, BASE)
+      assert.equal(restored.output.s3, 3.33, 'the fine ring must be persisted and restored')
+      assert.equal(restored.output.s10, 1)
+      assert.equal(restored.output.m1, 0.95)
+      assert.equal(restored.output.h1, 0.95)
+      assert.equal(restored.output.d1, 0.95)
+      assert.equal(restored.output.d30, 0.95)
+      assert.equal(restored.output.y1, 0.95)
+      assert.equal(restored.input.s3, 2.33)
+      assert.equal(restored.cacheRead.s3, 1)
     } finally {
       delete process.env.DSH_GLOBAL_TPS_DATA_DIR
       if (firstMount !== undefined) firstMount.dispose()
@@ -1478,7 +1628,7 @@ try {
       const keptBackup = readRateFile(paths.backup)
       const firstSec = Math.floor((BASE + 10_000) / 1_000)
       assert.equal(keptBackup.savedAt, BASE + 10_000, 'the good backup generation must survive the save')
-      assert.deepEqual(keptBackup.seconds, [[firstSec, 10, 0, 0]],
+      assert.deepEqual(keptBackup.rings.seconds, [[firstSec, 10, 0, 0]],
         'a corrupt main must not overwrite the recovery copy')
       assert.equal(readRateFile(paths.main).savedAt, BASE + 30_000, 'the new main must still be written')
 
@@ -1488,7 +1638,9 @@ try {
       mount = mountHost()
       const empty = mount.snapshot()
       assert.equal(empty.coverage.restoredFromDisk, false, 'corrupt files must boot empty')
-      assert.deepEqual(empty.output, { s3: 0, m1: 0, m10: 0, h1: 0, d1: 0, d7: 0 })
+      assert.deepEqual(empty.output, {
+        s3: 0, s10: 0, m1: 0, m10: 0, h1: 0, h8: 0, d1: 0, d7: 0, d30: 0, y1: 0,
+      })
       assert.equal(empty.coverage.persistence, 'ok', 'a corrupt file must still be overwritten later')
       mount.dispose()
     } finally {
@@ -1497,7 +1649,7 @@ try {
     }
   })
 
-  await check('load and save drop future and expired buckets', async () => {
+  await check('v1 history migrates onto the new rings, dropping future and expired buckets', async () => {
     const dir = makeDataDir()
     const paths = ratePaths(dir)
     process.env.DSH_GLOBAL_TPS_DATA_DIR = dir
@@ -1524,21 +1676,113 @@ try {
       const mount = mountHost()
       const restored = mount.snapshot()
       assert.equal(restored.coverage.restoredFromDisk, true)
-      assert.equal(restored.output.h1, 0.03, 'future and expired second buckets must be dropped')
+      assert.equal(restored.output.s3, 0, 'v1 never persisted the fine ring')
+      assert.equal(restored.output.s10, 0)
+      assert.equal(restored.output.m1, 1.67, 'the old 1 s ring maps to the new second ring')
+      assert.equal(restored.output.m10, 0.17)
+      assert.equal(restored.output.h1, 277.78, 'the old 1 min ring maps to the new minute ring')
+      assert.equal(restored.output.h8, 34.72)
       assert.equal(restored.output.d1, 11.57, 'only the recent minute bucket survives')
       assert.equal(restored.output.d7, 1.65)
+      assert.equal(restored.output.d30, 1.52,
+        'old minute buckets inside 30 days seed the six-hour ring; the future one is dropped')
+      assert.equal(restored.output.y1, 1.52)
 
-      // A save prunes as well: none of the dropped slots may reappear.
+      // A save writes v2 and prunes as well: none of the dropped slots may reappear.
       await feed(mount, [{ type: 'usage', usage: { outputTokens: 5 } }])
       mount.dispose()
       const saved = readRateFile(paths.main)
-      for (const [slot] of saved.seconds) {
-        assert.ok(slot <= nowSec && nowSec - slot < 3_600, `second slot ${slot} is outside retention`)
-      }
-      for (const [slot] of saved.minutes) {
-        assert.ok(slot <= nowMin && nowMin - slot < 10_080, `minute slot ${slot} is outside retention`)
+      assert.equal(saved.v, 2)
+      const retention = [
+        ['fine', 125, 80], ['seconds', 1_000, 600], ['minutes', MINUTE_MS, 480],
+        ['tenMinutes', 600_000, 1_008], ['sixHours', 21_600_000, 1_460],
+      ]
+      for (const [key, width, slots] of retention) {
+        const nowSlot = Math.floor(clock / width)
+        for (const [slot] of saved.rings[key]) {
+          assert.ok(slot <= nowSlot && nowSlot - slot < slots,
+            `${key} slot ${slot} is outside retention`)
+        }
       }
       assert.equal(saved.observationStartedAt, BASE)
+    } finally {
+      delete process.env.DSH_GLOBAL_TPS_DATA_DIR
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  await check('v2 load and save drop future and expired buckets in every ring', async () => {
+    const dir = makeDataDir()
+    const paths = ratePaths(dir)
+    process.env.DSH_GLOBAL_TPS_DATA_DIR = dir
+    try {
+      clock = BASE + 8 * 86_400_000
+      const widthOf = {
+        fine: 125, seconds: 1_000, minutes: MINUTE_MS, tenMinutes: 600_000, sixHours: 21_600_000,
+      }
+      const slot = key => Math.floor(clock / widthOf[key])
+      const payload = {
+        v: 2,
+        savedAt: clock,
+        observationStartedAt: BASE,
+        rings: {
+          fine: [
+            [slot('fine') - 4, 100, 0, 0],
+            [slot('fine') + 10, 999_000, 0, 0],
+            [slot('fine') - 100, 50_000, 0, 0],
+          ],
+          seconds: [
+            [slot('seconds') - 10, 200, 0, 0],
+            [slot('seconds') + 10, 999_000, 0, 0],
+            [slot('seconds') - 605, 50_000, 0, 0],
+          ],
+          minutes: [
+            [slot('minutes') - 10, 300, 0, 0],
+            [slot('minutes') + 10, 999_000, 0, 0],
+            [slot('minutes') - 485, 50_000, 0, 0],
+          ],
+          tenMinutes: [
+            [slot('tenMinutes') - 10, 8_640_000, 0, 0],
+            [slot('tenMinutes') + 10, 999_000, 0, 0],
+            [slot('tenMinutes') - 1_010, 50_000, 0, 0],
+          ],
+          sixHours: [
+            [slot('sixHours') - 10, 500_000_000, 0, 0],
+            [slot('sixHours') + 10, 999_000, 0, 0],
+            [slot('sixHours') - 1_465, 50_000, 0, 0],
+          ],
+        },
+      }
+      writeFileSync(paths.main, gzipSync(Buffer.from(JSON.stringify(payload))))
+      const mount = mountHost()
+      const restored = mount.snapshot()
+      assert.equal(restored.coverage.restoredFromDisk, true)
+      assert.equal(restored.output.s3, 33.33, 'the fine ring keeps a 3 s bucket and drops the rest')
+      assert.equal(restored.output.s10, 10)
+      assert.equal(restored.output.m1, 3.33)
+      assert.equal(restored.output.m10, 0.33)
+      assert.equal(restored.output.h1, 0.08)
+      assert.equal(restored.output.h8, 0.01)
+      assert.equal(restored.output.d1, 100)
+      assert.equal(restored.output.d7, 14.29)
+      assert.equal(restored.output.d30, 723.38)
+      assert.equal(restored.output.y1, 723.38)
+
+      await feed(mount, [{ type: 'usage', usage: { outputTokens: 5 } }])
+      mount.dispose()
+      const saved = readRateFile(paths.main)
+      assert.equal(saved.v, 2)
+      const maxSlots = {
+        fine: 80, seconds: 600, minutes: 480, tenMinutes: 1_008, sixHours: 1_460,
+      }
+      for (const [key, width] of Object.entries(widthOf)) {
+        const nowSlot = Math.floor(clock / width)
+        for (const [entrySlot] of saved.rings[key]) {
+          assert.ok(entrySlot <= nowSlot && nowSlot - entrySlot < maxSlots[key],
+            `${key} slot ${entrySlot} is outside retention`)
+        }
+        assert.ok(saved.rings[key].length >= 1, `${key} lost its data`)
+      }
     } finally {
       delete process.env.DSH_GLOBAL_TPS_DATA_DIR
       rmSync(dir, { recursive: true, force: true })
@@ -1677,7 +1921,7 @@ await check('the client plugin declares the placement services, the footer entry
   )
 })
 
-await check('the block renders nothing until the first snapshot and then the transposed 3x6 matrix', async () => {
+await check('the block renders nothing until the first snapshot and then the transposed 3x10 matrix', async () => {
   const ui = bootClient()
   assert.equal(ui.instance.tree, null, 'the footer must not flash an empty matrix')
   await settle()
@@ -1697,20 +1941,25 @@ await check('the block renders nothing until the first snapshot and then the tra
     assert.ok(renderedText(head).includes(label), `the column header is missing "${label}"`)
   }
   const rows = findAll(ui.instance.tree, node => node?.props?.className === 'dgt-row')
-  assert.equal(rows.length, 6, 'one row per window')
-  assert.deepEqual(rows.map(windowLabel), ['3s', '1m', '10m', '1h', '1 day', '7 days'],
+  assert.equal(rows.length, 10, 'one row per window')
+  assert.deepEqual(rows.map(windowLabel),
+    ['3s', '10s', '1m', '10m', '1h', '8h', '1 day', '7 days', '30 days', '1 year'],
     'window rows drifted or reordered')
   assert.deepEqual(
     rows.map(row => directText(row.children[0].children[1])),
-    ['3s', '1m', '10m', '1h', '1d', '7d'],
+    ['3s', '10s', '1m', '10m', '1h', '8h', '1d', '7d', '30d', '1y'],
     'the compact window labels drifted',
   )
   assert.deepEqual(rowCells(rows[0]), ['3.3', '1.2', '0.5'], '3s row formatting drifted')
-  assert.deepEqual(rowCells(rows[1]), ['13', '4', '2'], '1m row formatting drifted')
-  assert.deepEqual(rowCells(rows[2]), ['250', '40', '20'], '10m row formatting drifted')
-  assert.deepEqual(rowCells(rows[3]), ['1.2k', '400', '200'], '1h row formatting drifted')
-  assert.deepEqual(rowCells(rows[4]), ['4.8k', '160', '80'], '1 day row formatting drifted')
-  assert.deepEqual(rowCells(rows[5]), ['12k', '400', '200'], '7 days row formatting drifted')
+  assert.deepEqual(rowCells(rows[1]), ['8', '3', '1'], '10s row formatting drifted')
+  assert.deepEqual(rowCells(rows[2]), ['13', '4', '2'], '1m row formatting drifted')
+  assert.deepEqual(rowCells(rows[3]), ['250', '40', '20'], '10m row formatting drifted')
+  assert.deepEqual(rowCells(rows[4]), ['1.2k', '400', '200'], '1h row formatting drifted')
+  assert.deepEqual(rowCells(rows[5]), ['5k', '1.5k', '700'], '8h row formatting drifted')
+  assert.deepEqual(rowCells(rows[6]), ['4.8k', '160', '80'], '1 day row formatting drifted')
+  assert.deepEqual(rowCells(rows[7]), ['12k', '400', '200'], '7 days row formatting drifted')
+  assert.deepEqual(rowCells(rows[8]), ['15k', '500', '250'], '30 days row formatting drifted')
+  assert.deepEqual(rowCells(rows[9]), ['20k', '600', '300'], '1 year row formatting drifted')
   const summary = findAll(ui.instance.tree, node => node?.props?.className === 'dgt-sum')[0]
   assert.equal(directText(summary), '⚡ 3.3 tok/s · 2 sessions')
 })
@@ -1742,9 +1991,9 @@ await check('clicking opens the full matrix card; Escape and outside clicks clos
   assert.deepEqual(JSON.parse(JSON.stringify(card.props.style)), { left: '12px', bottom: '206px', width: '280px' })
   const cardText = renderedText(card)
   assert.ok(cardText.includes('Global token speed'))
-  assert.ok(cardText.includes('3 / 60 / 600 / 3600 / 86400 / 604800 s'))
+  assert.ok(cardText.includes('3 / 10 / 60 / 600 / 3600 / 28800 / 86400 / 604800 / 2592000 / 31536000 s'))
   assert.ok(cardText.includes('Uncached input'))
-  assert.equal(findAll(card, node => node?.props?.className === 'dgt-card-row').length, 6, 'the card shows one row per window')
+  assert.equal(findAll(card, node => node?.props?.className === 'dgt-card-row').length, 10, 'the card shows one row per window')
   assert.deepEqual(
     findAll(card, node => node?.props?.className === 'dgt-card-col').map(renderedText),
     ['Output', 'Uncached input', 'Cached input'],
@@ -1752,11 +2001,11 @@ await check('clicking opens the full matrix card; Escape and outside clicks clos
   )
   assert.deepEqual(
     findAll(card, node => node?.props?.className === 'dgt-card-row').map(row => directText(row.children[0])),
-    ['3s', '1m', '10m', '1h', '1 day', '7 days'],
+    ['3s', '10s', '1m', '10m', '1h', '8h', '1 day', '7 days', '30 days', '1 year'],
     'the card must keep the window rows in order',
   )
-  // Three metric cells in each of the six window rows.
-  assert.equal(findAll(card, node => node?.props?.className === 'dgt-num').length, 18)
+  // Three metric cells in each of the ten window rows.
+  assert.equal(findAll(card, node => node?.props?.className === 'dgt-num').length, 30)
   const trigger = findAll(ui.instance.tree, node => node?.props?.['data-dgt-trigger'] !== undefined)[0]
   assert.equal(trigger.props['aria-expanded'], 'true')
   assert.equal(trigger.props['aria-controls'], card.props.id)
@@ -1839,13 +2088,22 @@ await check('same-reading ticks do not re-render the block', async () => {
   const renders = ui.instance.renders
   const summary = () => directText(findAll(ui.instance.tree, node => node?.props?.className === 'dgt-sum')[0])
   const before = summary()
-  // Every change is below the display precision, so the 18 cells and the
+  // Every change is below the display precision, so the 30 cells and the
   // summary are identical even though the raw floats and updatedAt moved.
   const nudged = {
     ...SNAPSHOT,
-    output: { s3: 3.331, m1: 12.61, m10: 250.1, h1: 1200.1, d1: 4800.1, d7: 12000.1 },
-    input: { s3: 1.201, m1: 4.001, m10: 40.01, h1: 400.1, d1: 160.1, d7: 400.1 },
-    cacheRead: { s3: 0.501, m1: 2.001, m10: 20.01, h1: 200.1, d1: 80.1, d7: 200.1 },
+    output: {
+      s3: 3.331, s10: 8.001, m1: 12.61, m10: 250.1, h1: 1200.1,
+      h8: 5000.1, d1: 4800.1, d7: 12000.1, d30: 15000.1, y1: 20000.1,
+    },
+    input: {
+      s3: 1.201, s10: 3.001, m1: 4.001, m10: 40.01, h1: 400.1,
+      h8: 1500.1, d1: 160.1, d7: 400.1, d30: 500.1, y1: 600.1,
+    },
+    cacheRead: {
+      s3: 0.501, s10: 1.001, m1: 2.001, m10: 20.01, h1: 200.1,
+      h8: 700.1, d1: 80.1, d7: 200.1, d30: 250.1, y1: 300.1,
+    },
     updatedAt: SNAPSHOT.updatedAt + 300,
   }
   ui.fetchLog.handler = async () => ({ ok: true, json: async () => nudged })
@@ -1872,13 +2130,13 @@ await check('same-reading ticks do not re-render the block', async () => {
 })
 
 await check('the poll runs every 300 ms, skips hidden tabs, aborts, and cleans up', async () => {
-  const ui = bootClient({ data: { ...SNAPSHOT, output: { s3: 4, m1: 4, m10: 4, h1: 4, d1: 4, d7: 4 } } })
+  const ui = bootClient({ data: { ...SNAPSHOT, output: uniformRates(4) } })
   await settle()
   assert.equal(ui.intervalLog.intervals.length, 1)
   assert.equal(ui.intervalLog.intervals[0].ms, 300, 'the poll period drifted')
   assert.equal(ui.fetchLog.calls.length, 1)
 
-  ui.fetchLog.handler = async () => ({ ok: true, json: async () => ({ ...SNAPSHOT, output: { s3: 20, m1: 20, m10: 20, h1: 20, d1: 20, d7: 20 } }) })
+  ui.fetchLog.handler = async () => ({ ok: true, json: async () => ({ ...SNAPSHOT, output: uniformRates(20) }) })
   ui.intervalLog.intervals[0].fn()
   await settle()
   assert.equal(ui.fetchLog.calls.length, 2, 'the interval must poll')
@@ -1917,17 +2175,27 @@ await check('the placement cell renders its heading, switch, bounded order input
   assert.ok(text.includes('Sidebar placement'), 'the heading is missing')
   assert.ok(text.includes('Own row above the footer'), 'the switch label is missing')
   assert.ok(text.includes('Footer order'), 'the order label is missing')
+  assert.ok(text.includes('Displayed periods'), 'the periods heading is missing')
+  assert.ok(text.includes('3 seconds'), 'the 3 s period label is missing')
+  assert.ok(text.includes('1 year'), 'the 1 year period label is missing')
   assert.ok(text.includes('Default: on'), 'the own-row default is missing')
   assert.ok(text.includes('Default: -10'), 'the order default is missing')
   assert.ok(text.includes('cost meter'), 'the order copy must name the cost meter')
   assert.equal(findAll(tree, node => node.type === 'style').length, 1, 'the cell must carry its stylesheet')
 
-  const toggle = findAll(tree, node => node.props?.role === 'switch')[0]
+  const switches = findAll(tree, node => node.props?.role === 'switch')
+  assert.equal(switches.length, 11, 'one own-row switch plus one switch per period')
+  const toggle = switches[0]
   assert.ok(toggle !== undefined, 'the own-row switch is missing')
   assert.equal(toggle.props['aria-checked'], 'true', 'ownRow must default on')
   assert.equal(toggle.props.disabled, false)
   assert.equal(toggle.props['aria-label'], 'Own row above the footer')
   assert.equal(toggle.children[0].props.className, 'dgt-switch-thumb')
+  for (const [index, key] of SHOW_KEYS.entries()) {
+    assert.equal(switches[index + 1].props['aria-checked'], 'true', `${key} must default on`)
+    assert.equal(switches[index + 1].props.disabled, false)
+    assert.equal(switches[index + 1].props['aria-label'], enPeriodLabel(key))
+  }
 
   const input = findAll(tree, node => node.type === 'input' && node.props?.type === 'number')[0]
   assert.ok(input !== undefined, 'the footer-order input is missing')
@@ -1938,8 +2206,8 @@ await check('the placement cell renders its heading, switch, bounded order input
   assert.equal(input.props.disabled, true, 'above mode must disable the footer-order input')
   assert.ok(text.includes('Applies only while the block is inline'),
     'the disabled order control needs its inline-only hint')
-  assert.equal(findAll(tree, node => node.props?.className === 'dgt-field').length, 2, 'one row per control')
-  assert.equal(findAll(tree, node => node.props?.className === 'dgt-field-label').length, 2)
+  assert.equal(findAll(tree, node => node.props?.className === 'dgt-field').length, 12, 'one row per control')
+  assert.equal(findAll(tree, node => node.props?.className === 'dgt-field-label').length, 12)
 
   const save = findAll(tree, node => node.props?.className === 'dgt-save')[0]
   assert.ok(save !== undefined, 'the Save action is missing')
@@ -1972,6 +2240,8 @@ await check('staging a switch and an order edit enables Save and writes one atom
   const ui = bootSettings()
   const toggle = findAll(ui.instance.tree, node => node.props?.role === 'switch')[0]
   toggle.props.onClick()
+  const periodToggle = findAll(ui.instance.tree, node => node.props?.role === 'switch')[9]
+  periodToggle.props.onClick()
   const input = findAll(ui.instance.tree, node => node.type === 'input' && node.props?.type === 'number')[0]
   assert.equal(input.props.value, '-10', 'the order draft must keep the accepted value text')
   input.props.onChange({ target: { value: '25' } })
@@ -1979,6 +2249,8 @@ await check('staging a switch and an order edit enables Save and writes one atom
   const edited = ui.instance.tree
   assert.equal(findAll(edited, node => node.props?.role === 'switch')[0].props['aria-checked'], 'false',
     'the switch must stage the flipped value')
+  assert.equal(findAll(edited, node => node.props?.role === 'switch')[9].props['aria-checked'], 'false',
+    'the period switch must stage the flipped value')
   assert.equal(findAll(edited, node => node.type === 'input' && node.props?.type === 'number')[0].props.value, '25')
   const save = findAll(edited, node => node.props?.className === 'dgt-save')[0]
   assert.equal(save.props.disabled, false, 'Save must enable once the draft differs')
@@ -1989,7 +2261,8 @@ await check('staging a switch and an order edit enables Save and writes one atom
   assert.deepEqual(plain(ui.form.state.calls[0].ops), [
     { op: 'set', path: ['ownRow'], value: false },
     { op: 'set', path: ['footerOrder'], value: 25 },
-  ], 'the write must set both fields atomically')
+    ...SHOW_KEYS.map(key => ({ op: 'set', path: [key], value: key !== 'showD30' })),
+  ], 'the write must set every field atomically')
   assert.equal(ui.form.state.calls[0].revision, 4, 'the write must pin the revision it read')
   assert.ok(renderedText(ui.instance.tree).includes('Saved.'), 'an accepted write must report itself')
 })
@@ -2021,12 +2294,15 @@ await check('a Host-refused write surfaces the refusal and re-seeds the accepted
 })
 
 await check('Reset stages the shipped defaults without writing until Save', async () => {
-  const ui = bootSettings({ value: { ownRow: false, footerOrder: 25 } })
+  const ui = bootSettings({ value: { ownRow: false, footerOrder: 25, showD30: false } })
   assert.equal(findAll(ui.instance.tree, node => node.props?.role === 'switch')[0].props['aria-checked'], 'false')
+  assert.equal(findAll(ui.instance.tree, node => node.props?.role === 'switch')[9].props['aria-checked'], 'false')
   const reset = findAll(ui.instance.tree, node => node.props?.className === 'dgt-button dgt-outline')[0]
   reset.props.onClick()
   const staged = ui.instance.tree
   assert.equal(findAll(staged, node => node.props?.role === 'switch')[0].props['aria-checked'], 'true')
+  assert.equal(findAll(staged, node => node.props?.role === 'switch')[9].props['aria-checked'], 'true',
+    'Reset must restore every period switch')
   assert.equal(findAll(staged, node => node.type === 'input' && node.props?.type === 'number')[0].props.value, '-10')
   assert.equal(ui.form.state.calls.length, 0, 'Reset itself must not write')
   const save = findAll(staged, node => node.props?.className === 'dgt-save')[0]
@@ -2036,6 +2312,7 @@ await check('Reset stages the shipped defaults without writing until Save', asyn
   assert.deepEqual(plain(ui.form.state.calls[0].ops), [
     { op: 'set', path: ['ownRow'], value: true },
     { op: 'set', path: ['footerOrder'], value: -10 },
+    ...SHOW_KEYS.map(key => ({ op: 'set', path: [key], value: true })),
   ])
 })
 
@@ -2078,6 +2355,53 @@ await check('the block root carries the above/inline placement marker from the c
     .props['data-dgt-placement'], 'above', 'a missing config must fall back to the shipped default')
 })
 
+await check('period toggles filter only display and repaint without re-registering the footer', async () => {
+  const ui = bootClient({ show: { showS3: false, showD30: false } })
+  await settle()
+  const rowLabels = () => findAll(ui.instance.tree, node => node?.props?.className === 'dgt-row').map(windowLabel)
+  assert.deepEqual(rowLabels(),
+    ['10s', '1m', '10m', '1h', '8h', '1 day', '7 days', '1 year'],
+    'hidden periods must not render as rows')
+  const summary = () => directText(findAll(ui.instance.tree, node => node?.props?.className === 'dgt-sum')[0])
+  assert.equal(summary(), '⚡ 8 tok/s · 2 sessions',
+    'the summary must use the first visible period, not a hidden 3 s value')
+
+  // The open card filters the same way and its legend lists only visible windows.
+  clickTrigger(ui)
+  const card = cardNode(ui.instance.tree)
+  assert.ok(card !== undefined, 'the card must open')
+  assert.deepEqual(
+    findAll(card, node => node?.props?.className === 'dgt-card-row').map(row => directText(row.children[0])),
+    ['10s', '1m', '10m', '1h', '8h', '1 day', '7 days', '1 year'],
+  )
+  assert.ok(renderedText(card).includes('10 / 60 / 600 / 3600 / 28800 / 86400 / 604800 / 31536000 s'),
+    'the card legend must list only visible windows')
+
+  // A live display toggle repaints the mounted block and keeps the open card
+  // and the footer registration in place; it must not re-register/remount.
+  ui.config.showS3.set(true)
+  await settle()
+  assert.equal(ui.registration.disposed, false, 'a display toggle must not re-register the footer entry')
+  assert.ok(cardNode(ui.instance.tree) !== undefined, 'a display toggle must not close the open card')
+  assert.deepEqual(rowLabels(),
+    ['3s', '10s', '1m', '10m', '1h', '8h', '1 day', '7 days', '1 year'])
+  assert.equal(summary(), '⚡ 3.3 tok/s · 2 sessions')
+
+  // Hiding every period stands the block down; showing one brings it back.
+  for (const key of SHOW_KEYS) ui.config[key].set(false)
+  await settle()
+  assert.equal(ui.instance.tree, null, 'all periods hidden must render no block')
+  ui.config.showY1.set(true)
+  await settle()
+  assert.notEqual(ui.instance.tree, null, 'showing a period must restore the block')
+  assert.deepEqual(rowLabels(), ['1 year'])
+
+  // A missing config falls back to every period visible.
+  const noConfig = bootClient({ config: false })
+  await settle()
+  assert.equal(findAll(noConfig.instance.tree, node => node?.props?.className === 'dgt-row').length, 10)
+})
+
 await check('a live order change disposes the old registration and registers the new order', async () => {
   // The order only reaches the registration in inline mode.
   const ui = bootClient({ ownRow: false, footerOrder: 3 })
@@ -2097,7 +2421,7 @@ await check('a live order change disposes the old registration and registers the
 
   // The module-level reading survived the re-registration: a poll tick after
   // the change feeds the freshly mounted block.
-  ui.fetchLog.handler = async () => ({ ok: true, json: async () => ({ ...SNAPSHOT, output: { s3: 5.5, m1: 5.5, m10: 5.5, h1: 5.5, d1: 5.5, d7: 5.5 } }) })
+  ui.fetchLog.handler = async () => ({ ok: true, json: async () => ({ ...SNAPSHOT, output: uniformRates(5.5) }) })
   ui.intervalLog.intervals[0].fn()
   await settle()
   const remounted = ui.react.mount(second.component, { wide: true, t: ui.t })
@@ -2192,7 +2516,16 @@ await check('the README describes the sidebar surface, the route, and the caveat
     'sidebar.footer.action',
     'above the Settings row',
     '36 px chip',
-    '3 s, 1 min, 10 min, 1 h, 1 day, and 7 days',
+    '3 s, 10 s, 1 min, 10 min, 1 h, 8 h, 1 day, 7 days, 30 days, and 1 year',
+    '3×10 matrix',
+    'Five in-memory rings',
+    'first visible period',
+    'Displayed periods',
+    'ten switches',
+    '"v": 2',
+    'tenMinutes',
+    'sixHours',
+    '3,628',
     'Uncached input',
     'Cached input',
     'GET /dsh-global-tps/state.json',
@@ -2231,7 +2564,16 @@ await check('the Chinese README covers the same surface, schema, and caveats', (
     'sidebar.footer.action',
     '侧边栏底部',
     '36px',
-    '3 秒、1 分钟、10 分钟、1 小时、1 天和 7 天',
+    '3 秒、10 秒、1 分钟、10 分钟、1 小时、8 小时、1 天、7 天、30 天和 1 年',
+    '3×10 矩阵',
+    '五个分辨率递增的内存环',
+    '第一个可见周期',
+    '显示周期',
+    '十个开关',
+    '"v": 2',
+    'tenMinutes',
+    'sixHours',
+    '3,628',
     '非缓存输入',
     '缓存输入',
     'GET /dsh-global-tps/state.json',
@@ -2273,8 +2615,10 @@ await check('CONTRACT.md freezes the sidebar entry, the route schema, and the ho
     'llm/stream', 'sidebar.settings', 'SidebarFooterActionOwnerProps',
     '@deepseek-ai/dsh-client-ui-sidebar', '@deepseek-ai/dsh-client-ui-settings',
     'settings.section', 'plugins.bundle.config', 'configForms', 'ownRow', 'footerOrder',
+    'showS3', 'showY1', 's10', 'h8', 'd30', 'y1',
     'volatile', 'configForms.get(\'global-tps\')', 'dsh-global-tps', '-9999', 'inline-only',
-    'd1', 'd7', 'rates.json.gz', 'DSH_GLOBAL_TPS_DATA_DIR', '0600',
+    'd1', 'd7', '"v": 2', 'tenMinutes', 'sixHours', '3,628',
+    'rates.json.gz', 'DSH_GLOBAL_TPS_DATA_DIR', '0600',
     'observationStartedAt', 'restoredFromDisk',
   ]) {
     assert.ok(contract.includes(needle), `CONTRACT.md is missing "${needle}"`)

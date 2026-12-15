@@ -4,7 +4,9 @@
  * Observes the process-wide `llm/stream` waterfall (every model call of every
  * in-process Session, including subagent children) and serves global token
  * rates for three DISJOINT provider buckets — output, uncached input, and
- * cache-read input — over 3 s, 1 min, 10 min, 1 h, 1 day, and 7-day windows.
+ * cache-read input — over 10 windows: 3 s, 10 s, 1 min, 10 min, 1 h, 8 h,
+ * 1 day, 7 days, 30 days, and 1 year. Every window is always computed and
+ * persisted; the display toggles only filter the browser's rows.
  *
  * Output is shaped live from streamed deltas and then rescaled to the exact
  * provider-reported `TokenUsage.outputTokens`, so totals stay exact while the
@@ -26,31 +28,42 @@ import { gzipSync, gunzipSync } from 'node:zlib'
 /** Route the Client half polls. */
 const STATE_PATH = '/dsh-global-tps/state.json'
 
-/** Fine ring: 24 x 125 ms covers exactly the 3 s window. */
+/**
+ * Five rings at increasing resolutions keep the ten windows at minimum memory.
+ * Each ring serves the two windows nearest its span:
+ *
+ * - fine:       80 x 125 ms = 10 s   -> s3, s10
+ * - second:    600 x 1 s    = 10 min -> m1, m10
+ * - minute:    480 x 1 min  = 8 h    -> h1, h8
+ * - tenMinute: 1008 x 10 min = 7 d   -> d1, d7
+ * - sixHour:   1460 x 6 h   = 365 d  -> d30, y1
+ *
+ * Wider rings use coarser slots so no window needs more than 1460 slots in
+ * memory, while every window boundary is still resolved within one slot.
+ */
 const FINE_WIDTH_MS = 125
-const FINE_SLOTS = 24
-/** Coarse ring: 3600 x 1 s covers exactly one hour. */
-const COARSE_WIDTH_MS = 1_000
-const COARSE_SLOTS = 3_600
-/**
- * Long ring: 10080 x 1 min covers exactly seven days. The hour ring above is
- * deliberately NOT extended to 86k second slots: a minute resolution is enough
- * for a trailing-day/week rate and keeps the whole long history at ~236 KiB.
- */
+const FINE_SLOTS = 80
+const SECOND_WIDTH_MS = 1_000
+const SECOND_SLOTS = 600
 const MINUTE_WIDTH_MS = 60_000
-const MINUTE_SLOTS = 10_080
+const MINUTE_SLOTS = 480
+const TEN_MINUTE_WIDTH_MS = 600_000
+const TEN_MINUTE_SLOTS = 1_008
+const SIX_HOUR_WIDTH_MS = 21_600_000
+const SIX_HOUR_SLOTS = 1_460
 
-/**
- * Window widths in seconds. They double as coarse-ring slot counts, because one
- * coarse slot is exactly one second.
- */
+/** Window widths in seconds, ascending. */
 const S3_SECONDS = 3
+const S10_SECONDS = 10
 const M1_SECONDS = 60
 const M10_SECONDS = 600
 const H1_SECONDS = 3_600
-/** Long windows in seconds; the minute ring resolves both. */
+const H8_SECONDS = 28_800
 const D1_SECONDS = 86_400
 const D7_SECONDS = 604_800
+const D30_SECONDS = 2_592_000
+/** One year is defined as 365 days, matching the six-hour ring's 1460 slots. */
+const Y1_SECONDS = 31_536_000
 
 /** Characters per estimated output token; used only to shape the live curve. */
 const CHARS_PER_TOKEN = 4
@@ -58,18 +71,29 @@ const CHARS_PER_TOKEN = 4
 /** Ring categories, in snapshot order. */
 const CATEGORIES = ['output', 'input', 'cacheRead']
 
-/** Coarse window keys, ascending; each is reached after this many second slots. */
-const WINDOW_KEYS = ['m1', 'm10', 'h1']
+/** Window keys in ascending order, and how many slots each ring needs per window. */
+const FINE_WINDOW_KEYS = ['s3', 's10']
+const SECOND_WINDOW_KEYS = ['m1', 'm10']
+const MINUTE_WINDOW_KEYS = ['h1', 'h8']
+const TEN_MINUTE_WINDOW_KEYS = ['d1', 'd7']
+const SIX_HOUR_WINDOW_KEYS = ['d30', 'y1']
 
-/** Minute window keys, ascending; each is reached after this many minute slots. */
-const MINUTE_WINDOW_KEYS = ['d1', 'd7']
-
-/** Minute-slot counts of the long windows: one day and one week. */
-const D1_MINUTES = 1_440
-const D7_MINUTES = 10_080
+/** Trailing slot counts that close each window in its ring. */
+const S3_SLOTS = 24
+const S10_SLOTS = 80
+const M1_SLOTS = 60
+const M10_SLOTS = 600
+const H1_SLOTS = 60
+const H8_SLOTS = 480
+const D1_SLOTS = 144
+const D7_SLOTS = 1_008
+const D30_SLOTS = 120
+const Y1_SLOTS = 1_460
 
 /** Persisted rate history format version. */
-const PERSIST_VERSION = 1
+const PERSIST_VERSION = 2
+/** Rings serialized in a v2 payload, keyed by the resolution they store. */
+const RING_PERSIST_KEYS = ['fine', 'seconds', 'minutes', 'tenMinutes', 'sixHours']
 /** How often a dirty rate history is flushed while the Host is running. */
 const FLUSH_INTERVAL_MS = 60_000
 /** File name under the per-profile data directory. */
@@ -135,23 +159,39 @@ export const schemaLibrary = resolveSchemaLibrary()
 const z = schemaLibrary
 
 /**
- * The sidebar-placement surface this plugin owns, declared ONCE for the Host.
+ * The display-only period toggles, in the UI's ascending order. The Host stores
+ * them as volatile row config so a save reaches the browser live, but the Host
+ * never reads them: every ring is always written, computed, and persisted.
+ */
+const DISPLAY_FIELDS = [
+  'showS3', 'showS10', 'showM1', 'showM10', 'showH1',
+  'showH8', 'showD1', 'showD7', 'showD30', 'showY1',
+]
+
+/**
+ * The sidebar-placement and period-display surface this plugin owns, declared
+ * ONCE for the Host.
  *
- * Both fields are `.volatile()`: a settings edit commits straight into the
+ * Every field is `.volatile()`: a settings edit commits straight into the
  * running row and reaches the browser's synced config reference, which is what
- * re-registers the footer entry without a Host restart. Non-volatile values
- * would make the loader remount the row — and remounting the Host half resets
- * the in-memory TPS rings — so volatility is load-bearing here, not cosmetic.
+ * re-registers the footer entry or repaints the period rows without a Host
+ * restart. Non-volatile values would make the loader remount the row — and
+ * remounting the Host half resets the in-memory TPS rings — so volatility is
+ * load-bearing here, not cosmetic.
  *
  * `ownRow` defaults to `true`: the block takes a full-width first line of the
  * shared footer action row, which wraps it above the cost meter's card.
  * `footerOrder` only orders whole registrations (lower = earlier; the cost
  * meter registers `0`, so `-10` already precedes it); it cannot split another
  * plugin's card, which is why the two controls are separate.
+ *
+ * Each `show*` flag defaults to `true` and only filters the browser's period
+ * rows; it never changes what the Host computes or persists.
  */
 export const Config = z === undefined ? undefined : z.object({
   ownRow: z.boolean().default(true).volatile(),
   footerOrder: z.number().step(1).min(-9999).max(9999).default(-10).volatile(),
+  ...Object.fromEntries(DISPLAY_FIELDS.map(field => [field, z.boolean().default(true).volatile()])),
 })
 
 /**
@@ -225,6 +265,10 @@ function persistedBucket(entry) {
  * Decode one gzipped rate-history file. Any malformed envelope, unknown version,
  * or unusable timestamp makes the whole file invalid; malformed bucket rows are
  * skipped individually so one bad row cannot discard the rest of the history.
+ *
+ * v1 (the pre-multi-ring format) is still accepted so an upgrade keeps the old
+ * 1 s/1 min history; `restore` maps it onto the new rings. Everything new is
+ * written as v2.
  * @param buffer - raw file bytes.
  * @returns the parsed payload, or `undefined` when the file is unusable.
  */
@@ -236,9 +280,16 @@ function decodeRateFile(buffer) {
     return undefined
   }
   if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) return undefined
-  if (payload.v !== PERSIST_VERSION) return undefined
   if (!Number.isFinite(payload.savedAt) || !Number.isFinite(payload.observationStartedAt)) return undefined
-  if (!Array.isArray(payload.seconds) || !Array.isArray(payload.minutes)) return undefined
+  if (payload.v === 1) {
+    if (!Array.isArray(payload.seconds) || !Array.isArray(payload.minutes)) return undefined
+    return payload
+  }
+  if (payload.v !== PERSIST_VERSION) return undefined
+  if (payload.rings === null || typeof payload.rings !== 'object' || Array.isArray(payload.rings)) return undefined
+  for (const key of RING_PERSIST_KEYS) {
+    if (!Array.isArray(payload.rings[key])) return undefined
+  }
   return payload
 }
 
@@ -329,19 +380,6 @@ function pruneTouched(touched, ring) {
   }
 }
 
-/** Sum the newest `count` slots of one ring. */
-function sumLast(ring, count) {
-  const totals = { output: 0, input: 0, cacheRead: 0 }
-  const limit = Math.min(count, ring.slots)
-  for (let taken = 0, slot = ring.cursor; taken < limit && slot >= 0; taken += 1, slot -= 1) {
-    const index = mod(slot, ring.slots)
-    totals.output += ring.output[index]
-    totals.input += ring.input[index]
-    totals.cacheRead += ring.cacheRead[index]
-  }
-  return totals
-}
-
 /**
  * One backward pass over a ring, capturing every requested trailing window in a
  * single sweep. `marks` are slot counts ascending; `keys` names the window each
@@ -379,20 +417,25 @@ function sumTrailing(ring, marks, keys) {
   return windows
 }
 
-/**
- * Sum the coarse ring's m1/m10/h1 windows.
- * @returns per-category `{ m1, m10, h1 }` sums, in tokens.
- */
-function sumCoarse(ring) {
-  return sumTrailing(ring, [M1_SECONDS, M10_SECONDS, H1_SECONDS], WINDOW_KEYS)
+/** Sum one ring's two trailing windows in one backward sweep each. */
+function sumFine(ring) {
+  return sumTrailing(ring, [S3_SLOTS, S10_SLOTS], FINE_WINDOW_KEYS)
 }
 
-/**
- * Sum the minute ring's d1/d7 windows in one sweep.
- * @returns per-category `{ d1, d7 }` sums, in tokens.
- */
+function sumSecond(ring) {
+  return sumTrailing(ring, [M1_SLOTS, M10_SLOTS], SECOND_WINDOW_KEYS)
+}
+
 function sumMinute(ring) {
-  return sumTrailing(ring, [D1_MINUTES, D7_MINUTES], MINUTE_WINDOW_KEYS)
+  return sumTrailing(ring, [H1_SLOTS, H8_SLOTS], MINUTE_WINDOW_KEYS)
+}
+
+function sumTenMinute(ring) {
+  return sumTrailing(ring, [D1_SLOTS, D7_SLOTS], TEN_MINUTE_WINDOW_KEYS)
+}
+
+function sumSixHour(ring) {
+  return sumTrailing(ring, [D30_SLOTS, Y1_SLOTS], SIX_HOUR_WINDOW_KEYS)
 }
 
 /**
@@ -416,10 +459,12 @@ export function apply(ctx) {
     }
   }))
 
-  /** Global rings: every Session of the process writes into the same three. */
+  /** Global rings: every Session of the process writes into the same five. */
   const fine = createRing(FINE_WIDTH_MS, FINE_SLOTS)
-  const coarse = createRing(COARSE_WIDTH_MS, COARSE_SLOTS)
+  const second = createRing(SECOND_WIDTH_MS, SECOND_SLOTS)
   const minute = createRing(MINUTE_WIDTH_MS, MINUTE_SLOTS)
+  const tenMinute = createRing(TEN_MINUTE_WIDTH_MS, TEN_MINUTE_SLOTS)
+  const sixHour = createRing(SIX_HOUR_WIDTH_MS, SIX_HOUR_SLOTS)
   /** Session ids currently live in the Session store. */
   const live = new Set()
   /** Model streams open right now, across every Session. */
@@ -460,17 +505,24 @@ export function apply(ctx) {
     persistenceError = errorMessage(error)
   }
 
-  /** Serialize the coarse and minute rings into the sparse, retained payload. */
+  /** Serialize all five rings into the sparse, retained v2 payload. */
   function ratePayload() {
     const now = Date.now()
-    const secondSlot = slotOf(now, COARSE_WIDTH_MS)
-    const minuteSlot = slotOf(now, MINUTE_WIDTH_MS)
-    advanceTo(coarse, secondSlot)
-    advanceTo(minute, minuteSlot)
-    const seconds = []
-    const minutes = []
+    const slots = {
+      fine: slotOf(now, FINE_WIDTH_MS),
+      seconds: slotOf(now, SECOND_WIDTH_MS),
+      minutes: slotOf(now, MINUTE_WIDTH_MS),
+      tenMinutes: slotOf(now, TEN_MINUTE_WIDTH_MS),
+      sixHours: slotOf(now, SIX_HOUR_WIDTH_MS),
+    }
+    advanceTo(fine, slots.fine)
+    advanceTo(second, slots.seconds)
+    advanceTo(minute, slots.minutes)
+    advanceTo(tenMinute, slots.tenMinutes)
+    advanceTo(sixHour, slots.sixHours)
     /** Collect one ring's live, non-zero buckets; retention is its own width. */
-    const collect = (ring, nowSlot, out) => {
+    const collect = (ring, nowSlot) => {
+      const out = []
       const first = Math.max(0, nowSlot - ring.slots + 1)
       for (let slot = first; slot <= nowSlot; slot += 1) {
         const index = mod(slot, ring.slots)
@@ -479,10 +531,16 @@ export function apply(ctx) {
         const cacheRead = ring.cacheRead[index]
         if (output !== 0 || input !== 0 || cacheRead !== 0) out.push([slot, output, input, cacheRead])
       }
+      return out
     }
-    collect(coarse, secondSlot, seconds)
-    collect(minute, minuteSlot, minutes)
-    return { v: PERSIST_VERSION, savedAt: now, observationStartedAt, seconds, minutes }
+    const rings = {
+      fine: collect(fine, slots.fine),
+      seconds: collect(second, slots.seconds),
+      minutes: collect(minute, slots.minutes),
+      tenMinutes: collect(tenMinute, slots.tenMinutes),
+      sixHours: collect(sixHour, slots.sixHours),
+    }
+    return { v: PERSIST_VERSION, savedAt: now, observationStartedAt, rings }
   }
 
   /**
@@ -589,6 +647,29 @@ export function apply(ctx) {
     }
   }
 
+  /**
+   * Migrate a v1 ring into one of the new coarser rings by aggregating every
+   * source bucket into the target slot containing its start. v1 persisted a
+   * 1 s ring and a 1 min ring; the old minute buckets seed the new 10 min and
+   * 6 h rings, while old second/minute buckets map directly onto the new
+   * 1 s/1 min rings (dropped only where they fall outside the shorter span).
+   */
+  function restoreScaled(ring, entries, sourceWidthMs, nowSlot) {
+    ring.cursor = nowSlot
+    const sourceNow = slotOf(Date.now(), sourceWidthMs)
+    for (const entry of entries) {
+      const bucket = persistedBucket(entry)
+      if (bucket === undefined) continue
+      if (bucket.slot > sourceNow) continue
+      const targetSlot = Math.floor((bucket.slot * sourceWidthMs) / ring.widthMs)
+      if (targetSlot > nowSlot || nowSlot - targetSlot >= ring.slots) continue
+      const index = mod(targetSlot, ring.slots)
+      ring.output[index] += bucket.values.output
+      ring.input[index] += bucket.values.input
+      ring.cacheRead[index] += bucket.values.cacheRead
+    }
+  }
+
   /** Load the rate file (main, then the previous good backup); never throws. */
   function restore() {
     if (ratePath === undefined || backupPath === undefined || persistence !== 'ok') return
@@ -603,8 +684,18 @@ export function apply(ctx) {
       }
       if (payload === undefined) continue
       const now = Date.now()
-      restoreRing(coarse, payload.seconds, slotOf(now, COARSE_WIDTH_MS))
-      restoreRing(minute, payload.minutes, slotOf(now, MINUTE_WIDTH_MS))
+      if (payload.v === 1) {
+        restoreRing(second, payload.seconds, slotOf(now, SECOND_WIDTH_MS))
+        restoreRing(minute, payload.minutes, slotOf(now, MINUTE_WIDTH_MS))
+        restoreScaled(tenMinute, payload.minutes, MINUTE_WIDTH_MS, slotOf(now, TEN_MINUTE_WIDTH_MS))
+        restoreScaled(sixHour, payload.minutes, MINUTE_WIDTH_MS, slotOf(now, SIX_HOUR_WIDTH_MS))
+      } else {
+        restoreRing(fine, payload.rings.fine, slotOf(now, FINE_WIDTH_MS))
+        restoreRing(second, payload.rings.seconds, slotOf(now, SECOND_WIDTH_MS))
+        restoreRing(minute, payload.rings.minutes, slotOf(now, MINUTE_WIDTH_MS))
+        restoreRing(tenMinute, payload.rings.tenMinutes, slotOf(now, TEN_MINUTE_WIDTH_MS))
+        restoreRing(sixHour, payload.rings.sixHours, slotOf(now, SIX_HOUR_WIDTH_MS))
+      }
       observationStartedAt = Math.min(MODULE_STARTED_AT, payload.observationStartedAt)
       lastSavedAt = payload.savedAt
       restoredFromDisk = true
@@ -631,7 +722,7 @@ export function apply(ctx) {
   const countOf = (value) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined)
 
   /**
-   * Record a delta-estimated output amount at its arrival instant in all three
+   * Record a delta-estimated output amount at its arrival instant in all five
    * rings, remembering each touched slot so settlement can rescale it.
    */
   function shapeOutput(state, chars) {
@@ -639,23 +730,32 @@ export function apply(ctx) {
     const tokens = chars / CHARS_PER_TOKEN
     const at = Date.now()
     const fineSlot = slotOf(at, FINE_WIDTH_MS)
-    const coarseSlot = slotOf(at, COARSE_WIDTH_MS)
+    const secondSlot = slotOf(at, SECOND_WIDTH_MS)
     const minuteSlot = slotOf(at, MINUTE_WIDTH_MS)
+    const tenMinuteSlot = slotOf(at, TEN_MINUTE_WIDTH_MS)
+    const sixHourSlot = slotOf(at, SIX_HOUR_WIDTH_MS)
     if (addAt(fine, fineSlot, fine.output, tokens)) {
       state.fineTouched.set(fineSlot, (state.fineTouched.get(fineSlot) ?? 0) + tokens)
       pruneTouched(state.fineTouched, fine)
     }
-    if (addAt(coarse, coarseSlot, coarse.output, tokens)) {
-      state.coarseTouched.set(coarseSlot, (state.coarseTouched.get(coarseSlot) ?? 0) + tokens)
-      pruneTouched(state.coarseTouched, coarse)
+    if (addAt(second, secondSlot, second.output, tokens)) {
+      state.secondTouched.set(secondSlot, (state.secondTouched.get(secondSlot) ?? 0) + tokens)
+      pruneTouched(state.secondTouched, second)
     }
     if (addAt(minute, minuteSlot, minute.output, tokens)) {
       state.minuteTouched.set(minuteSlot, (state.minuteTouched.get(minuteSlot) ?? 0) + tokens)
       pruneTouched(state.minuteTouched, minute)
     }
+    if (addAt(tenMinute, tenMinuteSlot, tenMinute.output, tokens)) {
+      state.tenMinuteTouched.set(tenMinuteSlot, (state.tenMinuteTouched.get(tenMinuteSlot) ?? 0) + tokens)
+      pruneTouched(state.tenMinuteTouched, tenMinute)
+    }
+    if (addAt(sixHour, sixHourSlot, sixHour.output, tokens)) {
+      state.sixHourTouched.set(sixHourSlot, (state.sixHourTouched.get(sixHourSlot) ?? 0) + tokens)
+      pruneTouched(state.sixHourTouched, sixHour)
+    }
     state.estimatedOutput += tokens
-    // The coarse and minute rings are the persisted history; shape changes are
-    // saved by the next periodic flush.
+    // All five rings are persisted; shape changes are saved by the next flush.
     dirty = true
   }
 
@@ -676,11 +776,11 @@ export function apply(ctx) {
   /**
    * Attribute a request-side lump to the dispatch slot.
    *
-   * The fine ring drops a lump that has already left its 3 s window: the s3
-   * rate must describe the last three seconds, not resurrect input consumed
-   * minutes ago. The coarse ring falls back past its hour window and the minute
-   * ring past its seven-day window, so a long-lived stream cannot silently lose
-   * its input.
+   * The fine ring (10 s span) drops a lump older than its span: the 3 s and 10 s
+   * rates must not resurrect input consumed earlier. The four wider rings fall
+   * back to the current slot past their span, so a long-lived stream cannot
+   * silently lose its input from every window. Each ring covers all shorter
+   * windows nested inside it as well.
    */
   function attribute(ring, startSlot, target, amount, fallbackToNow) {
     if (amount === undefined || amount <= 0) return
@@ -699,24 +799,32 @@ export function apply(ctx) {
         const ratio = output / state.estimatedOutput
         if (ratio !== 1) {
           rescale(state.fineTouched, fine, fine.output, ratio)
-          rescale(state.coarseTouched, coarse, coarse.output, ratio)
+          rescale(state.secondTouched, second, second.output, ratio)
           rescale(state.minuteTouched, minute, minute.output, ratio)
+          rescale(state.tenMinuteTouched, tenMinute, tenMinute.output, ratio)
+          rescale(state.sixHourTouched, sixHour, sixHour.output, ratio)
         }
       } else {
         // No delta carried output (a bare tool call, an empty answer): book the
         // exact count at the current slot rather than dropping it.
         addAt(fine, slotNow(fine), fine.output, output)
-        addAt(coarse, slotNow(coarse), coarse.output, output)
+        addAt(second, slotNow(second), second.output, output)
         addAt(minute, slotNow(minute), minute.output, output)
+        addAt(tenMinute, slotNow(tenMinute), tenMinute.output, output)
+        addAt(sixHour, slotNow(sixHour), sixHour.output, output)
       }
     }
 
     attribute(fine, state.fineStart, fine.input, input, false)
-    attribute(coarse, state.coarseStart, coarse.input, input, true)
+    attribute(second, state.secondStart, second.input, input, true)
     attribute(minute, state.minuteStart, minute.input, input, true)
+    attribute(tenMinute, state.tenMinuteStart, tenMinute.input, input, true)
+    attribute(sixHour, state.sixHourStart, sixHour.input, input, true)
     attribute(fine, state.fineStart, fine.cacheRead, cacheRead, false)
-    attribute(coarse, state.coarseStart, coarse.cacheRead, cacheRead, true)
+    attribute(second, state.secondStart, second.cacheRead, cacheRead, true)
     attribute(minute, state.minuteStart, minute.cacheRead, cacheRead, true)
+    attribute(tenMinute, state.tenMinuteStart, tenMinute.cacheRead, cacheRead, true)
+    attribute(sixHour, state.sixHourStart, sixHour.cacheRead, cacheRead, true)
     dirty = true
   }
 
@@ -727,12 +835,16 @@ export function apply(ctx) {
     const startedAt = Date.now()
     const state = {
       fineStart: slotOf(startedAt, FINE_WIDTH_MS),
-      coarseStart: slotOf(startedAt, COARSE_WIDTH_MS),
+      secondStart: slotOf(startedAt, SECOND_WIDTH_MS),
       minuteStart: slotOf(startedAt, MINUTE_WIDTH_MS),
+      tenMinuteStart: slotOf(startedAt, TEN_MINUTE_WIDTH_MS),
+      sixHourStart: slotOf(startedAt, SIX_HOUR_WIDTH_MS),
       estimatedOutput: 0,
       fineTouched: new Map(),
-      coarseTouched: new Map(),
+      secondTouched: new Map(),
       minuteTouched: new Map(),
+      tenMinuteTouched: new Map(),
+      sixHourTouched: new Map(),
       settled: false,
     }
 
@@ -788,16 +900,20 @@ export function apply(ctx) {
     return Number.isFinite(value) && value > 0 ? Math.round(value * 100) / 100 : 0
   }
 
-  function ratesFor(s3Tokens, coarseSums, minuteSums, observationSeconds) {
+  function ratesFor(fineSums, secondSums, minuteSums, tenMinuteSums, sixHourSums, observationSeconds) {
     return {
       // Downtime inside a window counts as zero rate: the denominator measures
       // from the earliest observed instant, not from this process's start.
-      s3: rateOf(s3Tokens, S3_SECONDS, observationSeconds),
-      m1: rateOf(coarseSums.m1, M1_SECONDS, observationSeconds),
-      m10: rateOf(coarseSums.m10, M10_SECONDS, observationSeconds),
-      h1: rateOf(coarseSums.h1, H1_SECONDS, observationSeconds),
-      d1: rateOf(minuteSums.d1, D1_SECONDS, observationSeconds),
-      d7: rateOf(minuteSums.d7, D7_SECONDS, observationSeconds),
+      s3: rateOf(fineSums.s3, S3_SECONDS, observationSeconds),
+      s10: rateOf(fineSums.s10, S10_SECONDS, observationSeconds),
+      m1: rateOf(secondSums.m1, M1_SECONDS, observationSeconds),
+      m10: rateOf(secondSums.m10, M10_SECONDS, observationSeconds),
+      h1: rateOf(minuteSums.h1, H1_SECONDS, observationSeconds),
+      h8: rateOf(minuteSums.h8, H8_SECONDS, observationSeconds),
+      d1: rateOf(tenMinuteSums.d1, D1_SECONDS, observationSeconds),
+      d7: rateOf(tenMinuteSums.d7, D7_SECONDS, observationSeconds),
+      d30: rateOf(sixHourSums.d30, D30_SECONDS, observationSeconds),
+      y1: rateOf(sixHourSums.y1, Y1_SECONDS, observationSeconds),
     }
   }
 
@@ -806,19 +922,26 @@ export function apply(ctx) {
     // Advance before reading, so slots that elapsed without traffic read as
     // zero instead of exposing the previous revolution's stale values.
     advanceTo(fine, slotOf(at, FINE_WIDTH_MS))
-    advanceTo(coarse, slotOf(at, COARSE_WIDTH_MS))
+    advanceTo(second, slotOf(at, SECOND_WIDTH_MS))
     advanceTo(minute, slotOf(at, MINUTE_WIDTH_MS))
+    advanceTo(tenMinute, slotOf(at, TEN_MINUTE_WIDTH_MS))
+    advanceTo(sixHour, slotOf(at, SIX_HOUR_WIDTH_MS))
 
     const observationMs = Math.max(0, at - observationStartedAt)
     const observationSeconds = observationMs / 1_000
-    const fineTotals = sumLast(fine, FINE_SLOTS)
-    const coarseTotals = sumCoarse(coarse)
+    const fineTotals = sumFine(fine)
+    const secondTotals = sumSecond(second)
     const minuteTotals = sumMinute(minute)
+    const tenMinuteTotals = sumTenMinute(tenMinute)
+    const sixHourTotals = sumSixHour(sixHour)
 
     return {
-      output: ratesFor(fineTotals.output, coarseTotals.output, minuteTotals.output, observationSeconds),
-      input: ratesFor(fineTotals.input, coarseTotals.input, minuteTotals.input, observationSeconds),
-      cacheRead: ratesFor(fineTotals.cacheRead, coarseTotals.cacheRead, minuteTotals.cacheRead, observationSeconds),
+      output: ratesFor(fineTotals.output, secondTotals.output, minuteTotals.output,
+        tenMinuteTotals.output, sixHourTotals.output, observationSeconds),
+      input: ratesFor(fineTotals.input, secondTotals.input, minuteTotals.input,
+        tenMinuteTotals.input, sixHourTotals.input, observationSeconds),
+      cacheRead: ratesFor(fineTotals.cacheRead, secondTotals.cacheRead, minuteTotals.cacheRead,
+        tenMinuteTotals.cacheRead, sixHourTotals.cacheRead, observationSeconds),
       inflight,
       sessions: live.size,
       updatedAt: at,

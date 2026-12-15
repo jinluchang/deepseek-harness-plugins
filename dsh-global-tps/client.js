@@ -1,8 +1,9 @@
 /**
  * Client half of dsh-global-tps: one compact block at the sidebar foot
  * (`sidebar.footer.action`) showing global token throughput — output, uncached
- * input and cached input — over 3 s / 1 min / 10 min / 1 h windows, summed
- * across every Session in the Host process.
+ * input and cached input — over ten periods from 3 s to 1 year, summed across
+ * every Session in the Host process. Every period is always measured and
+ * stored; the plugin page toggles only hide rows in this browser.
  *
  * One shared module-level poll store feeds the block: the sidebar's wide
  * content unmounts when the column collapses to its 56px rail, and a store
@@ -17,8 +18,11 @@
  * The block's placement in that shared row is tunable on the plugin's detail
  * page: an own-row switch and a footer slot order, both stored in the Host
  * row's volatile config. The Host's synced config reference is the live input;
- * a change re-registers the footer entry, which remounts this block (and closes
- * an open card) while the module-level poll store keeps the reading.
+ * a placement change re-registers the footer entry, which remounts this block
+ * (and closes an open card) while the module-level poll store keeps the
+ * reading. Ten display-only period toggles live in the same row config; they
+ * filter rows through a module-level display store and repaint without
+ * re-registering the footer entry, so an open card stays open.
  */
 window.__ModuleLoader__.load({
   id: 'dsh-global-tps',
@@ -32,17 +36,22 @@ window.__ModuleLoader__.load({
     const CARD_ID = 'dsh-global-tps-card'
 
     /**
-     * Window rows of the Host snapshot, with the full and compact row labels.
-     * The long windows use `1d`/`7d` at the compact tier so the window column
-     * stays legible; the card always draws the full labels.
+     * Window rows of the Host snapshot, ascending. `showKey` is the Host config
+     * field that toggles this row in the browser; `seconds` builds the card's
+     * legend from the currently visible rows. The card draws the full labels,
+     * while the compact tier uses `short`.
      */
     const WINDOWS = [
-      { key: 's3', label: '3s', short: '3s' },
-      { key: 'm1', label: '1m', short: '1m' },
-      { key: 'm10', label: '10m', short: '10m' },
-      { key: 'h1', label: '1h', short: '1h' },
-      { key: 'd1', label: '1 day', short: '1d' },
-      { key: 'd7', label: '7 days', short: '7d' },
+      { key: 's3', label: '3s', short: '3s', seconds: 3, showKey: 'showS3' },
+      { key: 's10', label: '10s', short: '10s', seconds: 10, showKey: 'showS10' },
+      { key: 'm1', label: '1m', short: '1m', seconds: 60, showKey: 'showM1' },
+      { key: 'm10', label: '10m', short: '10m', seconds: 600, showKey: 'showM10' },
+      { key: 'h1', label: '1h', short: '1h', seconds: 3_600, showKey: 'showH1' },
+      { key: 'h8', label: '8h', short: '8h', seconds: 28_800, showKey: 'showH8' },
+      { key: 'd1', label: '1 day', short: '1d', seconds: 86_400, showKey: 'showD1' },
+      { key: 'd7', label: '7 days', short: '7d', seconds: 604_800, showKey: 'showD7' },
+      { key: 'd30', label: '30 days', short: '30d', seconds: 2_592_000, showKey: 'showD30' },
+      { key: 'y1', label: '1 year', short: '1y', seconds: 31_536_000, showKey: 'showY1' },
     ]
 
     /** Metric columns: snapshot field, full label key, abbreviated label key. */
@@ -79,6 +88,19 @@ window.__ModuleLoader__.load({
       'config.order.unit': 'slot order',
       'config.order.inlineOnly': 'Applies only while the block is inline. With own row on, the block always registers first and this value is kept for later.',
       'config.order.default': 'Default: -10',
+      'config.periods.heading': 'Displayed periods',
+      'config.periods.description': 'Choose which periods appear in the matrix and the card. Every period is still measured, computed, and saved; switching one off only hides it from this browser\u2019s display.',
+      'config.period.default': 'Default: on',
+      'config.period.s3.label': '3 seconds',
+      'config.period.s10.label': '10 seconds',
+      'config.period.m1.label': '1 minute',
+      'config.period.m10.label': '10 minutes',
+      'config.period.h1.label': '1 hour',
+      'config.period.h8.label': '8 hours',
+      'config.period.d1.label': '1 day',
+      'config.period.d7.label': '7 days',
+      'config.period.d30.label': '30 days',
+      'config.period.y1.label': '1 year',
       'status.loading': 'Loading the sidebar placement\u2026',
       'status.unavailable': 'This deployment does not serve the global-tps settings namespace, so the placement cannot be edited here.',
       'status.readOnly': 'These values are read-only in this deployment.',
@@ -112,6 +134,19 @@ window.__ModuleLoader__.load({
       'config.order.unit': '\u69FD\u4F4D\u987A\u5E8F',
       'config.order.inlineOnly': '\u4EC5\u5728\u533A\u5757\u5185\u8054\u65F6\u751F\u6548\u3002\u5F00\u542F\u201C\u72EC\u5360\u4E00\u884C\u201D\u65F6\u533A\u5757\u59CB\u7EC8\u6700\u5148\u6CE8\u518C\uFF0C\u6B64\u503C\u4F1A\u4FDD\u7559\u4F9B\u4E4B\u540E\u4F7F\u7528\u3002',
       'config.order.default': '\u9ED8\u8BA4\uFF1A-10',
+      'config.periods.heading': '\u663E\u793A\u5468\u671F',
+      'config.periods.description': '\u9009\u62E9\u77E9\u9635\u548C\u5361\u7247\u4E2D\u663E\u793A\u54EA\u4E9B\u5468\u671F\u3002\u6240\u6709\u5468\u671F\u4ECD\u4F1A\u6301\u7EED\u6D4B\u91CF\u3001\u8BA1\u7B97\u5E76\u4FDD\u5B58\uFF1B\u5173\u95ED\u67D0\u9879\u53EA\u4F1A\u628A\u5B83\u4ECE\u5F53\u524D\u6D4F\u89C8\u5668\u663E\u793A\u4E2D\u9690\u85CF\u3002',
+      'config.period.default': '\u9ED8\u8BA4\uFF1A\u5F00\u542F',
+      'config.period.s3.label': '3 \u79D2',
+      'config.period.s10.label': '10 \u79D2',
+      'config.period.m1.label': '1 \u5206\u949F',
+      'config.period.m10.label': '10 \u5206\u949F',
+      'config.period.h1.label': '1 \u5C0F\u65F6',
+      'config.period.h8.label': '8 \u5C0F\u65F6',
+      'config.period.d1.label': '1 \u5929',
+      'config.period.d7.label': '7 \u5929',
+      'config.period.d30.label': '30 \u5929',
+      'config.period.y1.label': '1 \u5E74',
       'status.loading': '\u6B63\u5728\u52A0\u8F7D\u4FA7\u8FB9\u680F\u4F4D\u7F6E\u2026',
       'status.unavailable': '\u5F53\u524D\u90E8\u7F72\u672A\u63D0\u4F9B global-tps \u8BBE\u7F6E\u547D\u540D\u7A7A\u95F4\uFF0C\u65E0\u6CD5\u5728\u6B64\u7F16\u8F91\u4F4D\u7F6E\u3002',
       'status.readOnly': '\u5F53\u524D\u90E8\u7F72\u4E2D\u8FD9\u4E9B\u503C\u4E3A\u53EA\u8BFB\u3002',
@@ -274,6 +309,60 @@ window.__ModuleLoader__.load({
       return current.above ? ABOVE_ORDER : current.order
     }
 
+    /* ── period display config ──────────────────────────────────────────── */
+
+    /**
+     * Visible-period state shared by every mounted panel. Each key is a
+     * `WINDOWS` key; all periods ship visible. The Host config is the source of
+     * truth, and changing a toggle only repaints the display — every period is
+     * still computed and persisted by the Host.
+     */
+    let showPeriods = Object.fromEntries(WINDOWS.map(window => [window.key, true]))
+    const displayListeners = new Set()
+
+    function subscribeDisplay(listener) {
+      displayListeners.add(listener)
+      return () => { displayListeners.delete(listener) }
+    }
+
+    function getDisplay() {
+      return showPeriods
+    }
+
+    /** Read the visible periods; rerenders the caller on a toggle change. */
+    function useDisplay() {
+      return React.useSyncExternalStore(subscribeDisplay, getDisplay)
+    }
+
+    function sameDisplay(left, right) {
+      return WINDOWS.every(window => left[window.key] === right[window.key])
+    }
+
+    function setDisplay(next) {
+      if (sameDisplay(showPeriods, next)) return
+      showPeriods = next
+      for (const listener of [...displayListeners]) listener()
+    }
+
+    /**
+     * Read the ten synced `show*` references. An absent or non-boolean value
+     * means the shipped default, on.
+     * @param config - the synced config object, when the Host supplies one.
+     * @returns one boolean per `WINDOWS` key.
+     */
+    function displayOf(config) {
+      const source = config !== null && typeof config === 'object' ? config : undefined
+      const next = {}
+      for (const window of WINDOWS) {
+        const ref = source === undefined ? undefined : source[window.showKey]
+        const value = ref !== null && typeof ref === 'object' && typeof ref.get === 'function'
+          ? ref.get()
+          : undefined
+        next[window.key] = typeof value === 'boolean' ? value : true
+      }
+      return next
+    }
+
     /* ── shared store ────────────────────────────────────────────────────── */
 
     /** Last published reading; null until the first successful snapshot. */
@@ -300,20 +389,24 @@ window.__ModuleLoader__.load({
       return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
     }
 
-    /** Coerce one snapshot window to its six counters. */
+    /** Coerce one snapshot window to its ten counters. */
     function windowOf(source) {
       const source_ = source !== null && typeof source === 'object' ? source : {}
       return {
         s3: rate(source_.s3),
+        s10: rate(source_.s10),
         m1: rate(source_.m1),
         m10: rate(source_.m10),
         h1: rate(source_.h1),
+        h8: rate(source_.h8),
         d1: rate(source_.d1),
         d7: rate(source_.d7),
+        d30: rate(source_.d30),
+        y1: rate(source_.y1),
       }
     }
 
-    /** Whether one series carries all six finite window rates. */
+    /** Whether one series carries all ten finite window rates. */
     function isSeries(source) {
       return source !== null && typeof source === 'object' && !Array.isArray(source)
         && WINDOWS.every(window => typeof source[window.key] === 'number' && Number.isFinite(source[window.key]))
@@ -415,18 +508,21 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Windows × metrics matrix at the block's full and abbreviated tiers:
-     * metric columns, one window row each, so the windows read top to
-     * bottom and the three rates sit side by side.
+     * Visible windows × metrics matrix at the block's full and abbreviated
+     * tiers: metric columns, one row per currently visible window, so the
+     * windows read top to bottom and the three rates sit side by side.
+     * @param t - localized copy.
+     * @param current - normalized reading.
+     * @param windows - currently visible `WINDOWS` entries, ascending.
      */
-    function matrix(t, current) {
+    function matrix(t, current, windows) {
       return h('span', { className: 'dgt-matrix' },
         h('span', { className: 'dgt-head' },
           h('span', { key: 'corner', 'aria-hidden': 'true' }),
           ...METRICS.map(metric => h('span', { key: metric.key, className: 'dgt-col' },
             h('span', { className: 'dgt-label-full' }, t(metric.label)),
             h('span', { className: 'dgt-label-short' }, t(metric.short))))),
-        ...WINDOWS.map(window => h('span', { key: window.key, className: 'dgt-row' },
+        ...windows.map(window => h('span', { key: window.key, className: 'dgt-row' },
           h('span', { className: 'dgt-window' },
             h('span', { className: 'dgt-window-full' }, window.label),
             h('span', { className: 'dgt-window-short' }, window.short)),
@@ -434,22 +530,31 @@ window.__ModuleLoader__.load({
             formatRate(current[metric.key][window.key]))))))
     }
 
-    /** One-line fallback for a block squeezed below its matrix tier. */
-    function summary(t, current) {
+    /**
+     * One-line fallback for a block squeezed below its matrix tier. It shows
+     * the output rate of the first visible period (the 3 s row by default), so
+     * hiding 3 s never leaks a hidden period into the summary.
+     */
+    function summary(t, current, windows) {
+      const window = windows[0]
       const text = t(current.sessions === 1 ? 'reading.one' : 'reading.other', {
-        tps: formatRate(current.output.s3),
+        tps: formatRate(current.output[window.key]),
         sessions: String(current.sessions),
       })
       return h('span', { className: 'dgt-summary' }, h('span', { className: 'dgt-sum' }, text))
     }
 
-    /** Full matrix card body: title, window durations, metric columns, close. */
-    function cardBody(t, current, close) {
+    /**
+     * Full matrix card body: title, the visible window durations, metric
+     * columns, visible rows, and close.
+     */
+    function cardBody(t, current, close, windows) {
+      const legend = `${windows.map(window => window.seconds).join(' / ')} s`
       return [
         h('div', { key: 'title', className: 'dgt-card-title' },
           h('span', { className: 'dgt-card-heading' },
             h('span', null, t('title')),
-            h('span', { className: 'dgt-card-sub' }, '3 / 60 / 600 / 3600 / 86400 / 604800 s')),
+            h('span', { className: 'dgt-card-sub' }, legend)),
           h('button', {
             key: 'close',
             type: 'button',
@@ -460,7 +565,7 @@ window.__ModuleLoader__.load({
         h('div', { key: 'head', className: 'dgt-card-head' },
           h('span', { key: 'corner', 'aria-hidden': 'true' }),
           ...METRICS.map(metric => h('span', { key: metric.key, className: 'dgt-card-col' }, t(metric.label)))),
-        ...WINDOWS.map(window => h('div', { key: window.key, className: 'dgt-card-row' },
+        ...windows.map(window => h('div', { key: window.key, className: 'dgt-card-row' },
           h('span', { className: 'dgt-window' }, window.label),
           ...METRICS.map(metric => h('span', { key: metric.key, className: 'dgt-num' },
             formatRate(current[metric.key][window.key]))))),
@@ -472,23 +577,28 @@ window.__ModuleLoader__.load({
     /**
      * Seed one draft from a ready settings section. The slot order stays as
      * input text so an intermediate value the user is typing is never
-     * rewritten; the save path parses and bounds it once.
+     * rewritten; the save path parses and bounds it once. Every display toggle
+     * is a boolean; an absent value means the shipped default, on.
      * @param value - the namespace's accepted values.
-     * @returns the draft text pair.
+     * @returns the draft fields.
      */
-    function seedPlacement(value) {
+    function seedSettings(value) {
       const source = value !== null && typeof value === 'object' ? value : {}
-      return {
+      const draft = {
         ownRow: source.ownRow === false ? 'false' : 'true',
         order: typeof source.footerOrder === 'number' && Number.isFinite(source.footerOrder)
           ? String(source.footerOrder)
           : String(FOOTER_ORDER_DEFAULT),
       }
+      for (const window of WINDOWS) draft[window.showKey] = source[window.showKey] !== false
+      return draft
     }
 
     /** The shipped-default draft the Reset action stages; it writes nothing. */
-    function defaultPlacement() {
-      return { ownRow: String(OWN_ROW_DEFAULT), order: String(FOOTER_ORDER_DEFAULT) }
+    function defaultSettings() {
+      const draft = { ownRow: String(OWN_ROW_DEFAULT), order: String(FOOTER_ORDER_DEFAULT) }
+      for (const window of WINDOWS) draft[window.showKey] = true
+      return draft
     }
 
     /**
@@ -527,24 +637,28 @@ window.__ModuleLoader__.load({
       // recovery read) changes the revision or the value, which drops a stale
       // staged draft instead of saving it against a document it never saw.
       const seedKey = ready ? `${String(snapshot.revision)}|${JSON.stringify(value ?? null)}` : ''
-      const baseline = ready ? seedPlacement(value) : defaultPlacement()
+      const baseline = ready ? seedSettings(value) : defaultSettings()
       const shown = edit !== null && edit.seedKey === seedKey ? edit : baseline
-      const dirty = ready && (shown.ownRow !== baseline.ownRow || shown.order !== baseline.order)
+      const dirty = ready && (
+        shown.ownRow !== baseline.ownRow
+        || shown.order !== baseline.order
+        || WINDOWS.some(window => shown[window.showKey] !== baseline[window.showKey])
+      )
 
       /** Stage a draft edit against the snapshot currently on screen. */
       const stage = (patch) => {
-        setEdit({ seedKey, ownRow: shown.ownRow, order: shown.order, ...patch })
+        setEdit({ seedKey, ...shown, ...patch })
         setOutcome(null)
       }
 
       /** Stage the shipped defaults for review; Save performs the write. */
       const reset = () => {
         if (disabled || saving) return
-        setEdit({ seedKey, ...defaultPlacement() })
+        setEdit({ seedKey, ...defaultSettings() })
         setOutcome(null)
       }
 
-      /** Validate the draft and submit both fields as one atomic write. */
+      /** Validate the draft and submit every field as one atomic write. */
       const save = () => {
         if (disabled || saving) return
         const order = Number(shown.order)
@@ -558,6 +672,11 @@ window.__ModuleLoader__.load({
         const ops = [
           { op: 'set', path: ['ownRow'], value: shown.ownRow === 'true' },
           { op: 'set', path: ['footerOrder'], value: order },
+          ...WINDOWS.map(window => ({
+            op: 'set',
+            path: [window.showKey],
+            value: shown[window.showKey] === true,
+          })),
         ]
         form.mutate(ops, snapshot.revision).then(
           (accepted) => {
@@ -623,6 +742,24 @@ window.__ModuleLoader__.load({
           : null,
         h('span', { className: 'dgt-default' }, t('config.order.default')))
 
+      const periodFields = WINDOWS.map(window => {
+        const label = t(`config.period.${window.key}.label`)
+        return h('div', { key: `period-${window.key}`, className: 'dgt-field' },
+          h('div', { className: 'dgt-field-head' },
+            h('span', { className: 'dgt-field-label', id: `dgt-period-${window.key}-label` }, label),
+            h('button', {
+              type: 'button',
+              className: 'dgt-switch',
+              role: 'switch',
+              'aria-checked': shown[window.showKey] === true ? 'true' : 'false',
+              'aria-label': label,
+              'aria-describedby': 'dgt-periods-description',
+              disabled,
+              onClick: () => { stage({ [window.showKey]: !(shown[window.showKey] === true) }) },
+            }, h('span', { className: 'dgt-switch-thumb' }))),
+          h('span', { className: 'dgt-default' }, t('config.period.default')))
+      })
+
       return h('div', { className: 'dgt-cell', 'data-dgt-config': '' },
         h('style', { key: 'style' }, STYLE_TEXT),
         h('h3', { className: 'dgt-cell-title' }, t('config.heading')),
@@ -631,6 +768,11 @@ window.__ModuleLoader__.load({
         status === 'unavailable' ? h('p', { className: 'dgt-note' }, t('status.unavailable')) : null,
         ready && !writable ? h('p', { className: 'dgt-note' }, t('status.readOnly')) : null,
         ready ? [ownRowField, orderField] : null,
+        ready ? h('h3', { className: 'dgt-cell-title' }, t('config.periods.heading')) : null,
+        ready
+          ? h('p', { className: 'dgt-note', id: 'dgt-periods-description' }, t('config.periods.description'))
+          : null,
+        ready ? periodFields : null,
         ready
           ? h('div', { className: 'dgt-actions' },
             h('button', {
@@ -651,11 +793,13 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Sidebar-foot entry. Receives only the column state (`wide`); the
-     * reading arrives from the shared store.
+     * Sidebar-foot entry. Receives only the column state (`wide`); the reading
+     * arrives from the shared store and the visible periods from the display
+     * store. Both rerender this component without re-registering the footer.
      */
     function TpsPanel({ wide, t }) {
       const current = useReading()
+      const display = useDisplay()
       const [open, setOpen] = React.useState(false)
       const [anchor, setAnchor] = React.useState(null)
       const [placement, setPlacement] = React.useState(null)
@@ -731,8 +875,10 @@ window.__ModuleLoader__.load({
       }
 
       // The foot stays empty until the first snapshot, so the block never
-      // flashes a zero matrix while the route is still warming up.
-      if (current === null) return null
+      // flashes a zero matrix while the route is still warming up. With every
+      // period hidden there is nothing to display, so the block stands down.
+      const windows = WINDOWS.filter(window => display[window.key] !== false)
+      if (current === null || windows.length === 0) return null
 
       const label = t(open ? 'collapse' : 'expand')
       const shared = {
@@ -746,7 +892,7 @@ window.__ModuleLoader__.load({
       }
       const trigger = wide
         ? h('button', { ...shared, key: 'trigger', className: 'dgt-block', 'data-dsh-global-tps': 'block' },
-          h('span', { className: 'dgt-body' }, matrix(t, current), summary(t, current)))
+          h('span', { className: 'dgt-body' }, matrix(t, current, windows), summary(t, current, windows)))
         : h('button', { ...shared, key: 'trigger', className: 'dgt-chip', 'data-dsh-global-tps': 'chip' },
           h('span', { 'aria-hidden': 'true' }, '\u26A1'))
 
@@ -771,7 +917,7 @@ window.__ModuleLoader__.load({
               bottom: `${placement.bottom}px`,
               width: `${placement.width}px`,
             },
-          }, cardBody(t, current, () => dismiss(true)))
+          }, cardBody(t, current, () => dismiss(true), windows))
           : null)
     }
 
@@ -779,7 +925,7 @@ window.__ModuleLoader__.load({
       name: 'dsh-global-tps',
       inject: ['slots', 'locale', 'configForms'],
       /**
-       * Register the dictionaries, the shared poll, the placement cell, and the
+       * Register the dictionaries, the shared poll, the settings cell, and the
        * footer entry.
        *
        * The footer entry is re-registered whenever the synced volatile config
@@ -787,10 +933,13 @@ window.__ModuleLoader__.load({
        * re-injected with the new `order`. `startPolling` and the reading store
        * stay at module scope, so the remount does not lose data — but it does
        * unmount the block, which closes an open card. That is the documented
-       * cost of applying a placement change live.
+       * cost of applying a placement change live. A display-period change only
+       * updates the module-level display store and repaints the mounted panels;
+       * it never re-registers the footer entry.
        * @param ctx - client root context.
        * @param config - synced config refs for this row (`ownRow`,
-       *   `footerOrder`); each is a `Volatile` with `get()`/`subscribe()`.
+       *   `footerOrder`, and the ten `show*` period flags); each is a
+       *   `Volatile` with `get()`/`subscribe()`.
        */
       apply(ctx, config) {
         ctx.effect(() => ctx.locale.register(NS, 'en', EN), 'dsh-global-tps: locale en')
@@ -808,6 +957,7 @@ window.__ModuleLoader__.load({
         }, TpsSettingsCell))
 
         footerPlacement = placementOf(config)
+        setDisplay(displayOf(config))
         /** Disposer of the live footer registration, if one is installed. */
         let disposeFooter
         /** Dispose the old footer entry and register the current placement. */
@@ -834,6 +984,17 @@ window.__ModuleLoader__.load({
                 if (samePlacement(next, footerPlacement)) return
                 footerPlacement = next
                 registerFooter()
+              })
+              if (typeof dispose === 'function') disposers.push(dispose)
+            }
+          }
+          for (const window of WINDOWS) {
+            const ref = config === null || config === undefined ? undefined : config[window.showKey]
+            if (ref !== null && typeof ref === 'object' && typeof ref.subscribe === 'function') {
+              const dispose = ref.subscribe(() => {
+                // A display-only toggle repaints the mounted panels; it never
+                // re-registers the footer entry, so an open card stays open.
+                setDisplay(displayOf(config))
               })
               if (typeof dispose === 'function') disposers.push(dispose)
             }

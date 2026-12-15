@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Global token speed",
-    "description": "Adds a compact block at the sidebar foot showing global token throughput across every running Session, including subagent children: output, uncached input and cached input tokens per second over 3 s, 1 min, 10 min, 1 h, 1 day and 7 days windows. The block sits above Settings, becomes a 36px chip while the sidebar is collapsed to its 56px rail, and opens the full matrix in a card. The Host serves a JSON snapshot at /dsh-global-tps/state.json and the browser polls it about three times a second. The 1 s and 1 min ring history persists per profile in a small gzip file, so the long windows survive a restart; the 3 s ring does not. External subagent backends (claude-code, codex, ACP) bypass the Host model stream and are not counted. Turning the bundle off removes the block and the route. No message content is read or stored; only 1-second and 1-minute token counts are written to the profile data directory, and the route is read-only and answers on the loopback listener. The bundle page also offers a Sidebar placement cell: an own-row-above-the-footer switch (on by default) and a footer slot order (inline only, default -10), both applied live and stored in this row's config.",
+    "description": "Adds a compact block at the sidebar foot showing global token throughput across every running Session, including subagent children: output, uncached input and cached input tokens per second over 3 s, 10 s, 1 min, 10 min, 1 h, 8 h, 1 day, 7 days, 30 days and 1 year windows. The block sits above Settings, becomes a 36px chip while the sidebar is collapsed to its 56px rail, and opens the full matrix in a card. The Host serves a JSON snapshot at /dsh-global-tps/state.json and the browser polls it about three times a second. Five rings at increasing resolutions keep memory small, and all five rings persist per profile in a small gzip file, so every period survives a restart. External subagent backends (claude-code, codex, ACP) bypass the Host model stream and are not counted. Turning the bundle off removes the block and the route. No message content is read or stored; only token counts are written to the profile data directory, and the route is read-only and answers on the loopback listener. The bundle page also offers a Sidebar placement cell (an own-row-above-the-footer switch, on by default, and a footer slot order, inline only, default -10) and ten display-only period toggles (3 s through 1 year, all on by default) that only hide rows in the browser while every period is still computed and stored.",
     "detail": "docs/DETAIL.md"
   },
   "title": "Global token speed",
@@ -26,6 +26,19 @@
   "config.order.unit": "slot order",
   "config.order.inlineOnly": "Applies only while the block is inline. With own row on, the block always registers first and this value is kept for later.",
   "config.order.default": "Default: -10",
+  "config.periods.heading": "Displayed periods",
+  "config.periods.description": "Choose which periods appear in the matrix and the card. Every period is still measured, computed, and saved; switching one off only hides it from this browser’s display.",
+  "config.period.default": "Default: on",
+  "config.period.s3.label": "3 seconds",
+  "config.period.s10.label": "10 seconds",
+  "config.period.m1.label": "1 minute",
+  "config.period.m10.label": "10 minutes",
+  "config.period.h1.label": "1 hour",
+  "config.period.h8.label": "8 hours",
+  "config.period.d1.label": "1 day",
+  "config.period.d7.label": "7 days",
+  "config.period.d30.label": "30 days",
+  "config.period.y1.label": "1 year",
   "status.loading": "Loading the sidebar placement…",
   "status.unavailable": "This deployment does not serve the global-tps settings namespace, so the placement cannot be edited here.",
   "status.readOnly": "These values are read-only in this deployment.",
