@@ -12,11 +12,11 @@
  *
  * - Tools a preset or the base bundle mounts live in the GLOBAL or an ANCESTOR
  *   layer of the Agent's scope, so `tools.restrict()` on the Agent's own scope
- *   hides them for that Agent alone. The Lead loses the shell, the file readers
- *   and writers, one-shot delegation alternatives, the web, jobs, and
- *   scheduling; it keeps `exit_plan_mode` as an enabled tool, though this
- *   contract does not mention or encourage making a plan. Teammates keep all of
- *   it.
+ *   hides them for that Agent alone. The Lead loses the file readers and
+ *   writers, one-shot delegation alternatives, the web, jobs, and scheduling;
+ *   `bash`/`pwsh` stay visible only behind the escalation-only pre-execute gate,
+ *   and `exit_plan_mode` stays enabled without this contract mentioning or
+ *   encouraging a plan. Teammates keep all of it.
  * - The Agent's OWN layer is exempt from restrictions, but the delegation and
  *   messaging tools (`subagent`, `send_message`, `list_agents`, `wait_agent`)
  *   are ordinary GLOBAL tools, not in the Agent's own layer. The four
@@ -115,6 +115,8 @@ const PRESET_ID = 'lead-agent-only-leads'
  * `LEAD_TOOL_CATALOG`, which is the source of truth; mirroring it here, in the
  * same order, is what stops the fallback and the real default policy from
  * disagreeing. The reading tools are deliberately not on it: teammates read.
+ * `bash`/`pwsh` are on it, but only the per-Agent escalation gate lets a call
+ * through to tool-bash/tool-pwsh's own user-approval path.
  */
 const DEFAULT_LEAD_TOOLS = Object.freeze([
   'ask_user_question',
@@ -123,6 +125,8 @@ const DEFAULT_LEAD_TOOLS = Object.freeze([
   'timeline_pull',
   'timeline_read',
   'timeline_reply',
+  'bash',
+  'pwsh',
   'exit_plan_mode',
   'present',
 ])
@@ -210,8 +214,12 @@ export const LEAD_TOOL_CATALOG = Object.freeze([
   { name: 'timeline_read', klass: 'whitelist', def: true },
   { name: 'timeline_reply', klass: 'whitelist', def: true },
   { name: 'todo_write', klass: 'whitelist', def: true },
-  { name: 'bash', klass: 'whitelist', def: false },
-  { name: 'pwsh', klass: 'whitelist', def: false },
+  // Shell tools default ON but are escalation-only: constrain() registers a
+  // per-Agent tools/pre-execute gate that refuses normal calls. Keeping them in
+  // the catalog default is what lets the Lead ask for a one-shot wider sandbox
+  // through tool-bash/tool-pwsh's own approval path.
+  { name: 'bash', klass: 'whitelist', def: true },
+  { name: 'pwsh', klass: 'whitelist', def: true },
   { name: 'write', klass: 'whitelist', def: false },
   { name: 'edit', klass: 'whitelist', def: false },
   { name: 'job_output', klass: 'whitelist', def: false },
@@ -305,6 +313,126 @@ const DENIALS = Object.freeze({
   subagent: 'subagent is disabled for a non-blocking Lead in this preset: it is the only way to start a teammate, so this Lead cannot hand work out until the toggle is back on.',
   list_subagent_models: 'list_subagent_models is disabled for a non-blocking Lead: it only describes routes for a delegation tool this preset does not keep.',
 })
+
+/**
+ * Shell tools that are exposed to the Lead only so it can make a one-shot
+ * escalation request. `constrain()` registers a per-Agent tools/pre-execute
+ * gate for both names: normal sandboxed calls are denied, while a strictly
+ * wider sandbox_permissions request is delegated to the tool's own
+ * approve*Escalation approval path. The gate never asks for approval itself,
+ * so one allowed request produces one user prompt.
+ */
+export const SHELL_TOOL_NAMES = Object.freeze(['bash', 'pwsh'])
+
+/**
+ * The sandbox modes in widening order, matching DSH's WIDER_MODES table
+ * (`read-only` → `workspace-write` → `danger-full-access`). Kept local so the
+ * plugin has no runtime dependency on DSH's sandbox package beyond the
+ * optionally composed `sandboxPolicy` service.
+ */
+const SANDBOX_MODE_ORDER = Object.freeze({
+  'read-only': 0,
+  'workspace-write': 1,
+  'danger-full-access': 2,
+})
+
+/**
+ * Whether a value is one of DSH's three file-sandbox modes.
+ * @param {unknown} value - candidate mode.
+ * @returns {boolean} true for a known mode string.
+ */
+export function isSandboxMode(value) {
+  return typeof value === 'string' && Object.hasOwn(SANDBOX_MODE_ORDER, value)
+}
+
+/**
+ * Whether `target` is strictly wider than `current` in DSH's escalation
+ * order. Equal and weaker modes are NOT escalations: tool-bash's own
+ * approveEscalation treats them as a no-op and returns without asking, which
+ * is why the gate must reject them before dispatch.
+ * @param {unknown} target - requested sandbox mode.
+ * @param {unknown} current - Session's effective sandbox mode.
+ * @returns {boolean} true only for a valid strictly wider mode.
+ */
+export function isStrictlyWiderSandboxMode(target, current) {
+  return isSandboxMode(target)
+    && isSandboxMode(current)
+    && SANDBOX_MODE_ORDER[target] > SANDBOX_MODE_ORDER[current]
+}
+
+/** Model-facing alternative for a refused shell call. */
+const SHELL_ALTERNATIVE = 'Use the terminal tools when available, or delegate the shell work to a teammate.'
+
+/**
+ * Decide whether a shell call may proceed to the tool's own escalation
+ * approval. Returns a model-facing denial reason, or `undefined` when the call
+ * is eligible: the tool name is bash/pwsh, the Session's effective mode is
+ * known and not already full access, `sandbox_permissions` names a mode
+ * strictly wider than that effective mode, and `justification` is a non-empty
+ * string. Any indeterminate input fails closed.
+ *
+ * Non-negotiable details:
+ * - A missing/blank justification is denied even with a wider target: tool-bash
+ *   only enters approve*Escalation when both fields are present, and the gate
+ *   admits only calls that will reach that approval path.
+ * - An equal or weaker target is denied: approveEscalation would return the
+ *   effective mode without approval (the no-op bypass).
+ * - `danger-full-access` sessions have no wider mode and deny every shell call.
+ * - The gate returns only allow/deny. It never requests approval, so an
+ *   allowed call reaches approveEscalation exactly once.
+ *
+ * @param {unknown} name - tool name.
+ * @param {unknown} args - parsed tool arguments.
+ * @param {unknown} currentMode - Session's effective sandbox mode.
+ * @returns {string|undefined} denial reason, or undefined when the call may proceed.
+ */
+export function shellEscalationDenial(name, args, currentMode) {
+  if (!SHELL_TOOL_NAMES.includes(name)) return undefined
+  if (!isSandboxMode(currentMode)) {
+    return `${name} is escalation-only for a non-blocking Lead, but the session's effective sandbox mode could not be determined; refusing (fail closed). ${SHELL_ALTERNATIVE}`
+  }
+  if (currentMode === 'danger-full-access') {
+    return `${name} is escalation-only for a non-blocking Lead, but this session is already at \`danger-full-access\`: no wider sandbox mode exists to request, so ${name} is unavailable. ${SHELL_ALTERNATIVE}`
+  }
+  if (args === null || typeof args !== 'object' || Array.isArray(args)) {
+    return `${name} is escalation-only for a non-blocking Lead, but the call's arguments could not be determined; refusing (fail closed). ${SHELL_ALTERNATIVE}`
+  }
+  const target = args.sandbox_permissions
+  if (target === undefined) {
+    return `${name} is escalation-only for a non-blocking Lead: normal shell calls are refused. Request a \`sandbox_permissions\` mode strictly wider than the current effective sandbox mode with a non-empty \`justification\`, so the user can approve that one command. ${SHELL_ALTERNATIVE}`
+  }
+  if (!isSandboxMode(target)) {
+    return `${name} is escalation-only for a non-blocking Lead, but the \`sandbox_permissions\` target could not be determined; refusing (fail closed). ${SHELL_ALTERNATIVE}`
+  }
+  if (!isStrictlyWiderSandboxMode(target, currentMode)) {
+    return `${name} is escalation-only for a non-blocking Lead: \`sandbox_permissions\` "${target}" is not strictly wider than the current effective sandbox mode "${currentMode}", so it would not trigger user approval. Request a strictly wider mode with a non-empty \`justification\`, or use the terminal tools when available or delegate the shell work to a teammate.`
+  }
+  const justification = args.justification
+  if (typeof justification !== 'string' || justification.trim().length === 0) {
+    return `${name} is escalation-only for a non-blocking Lead: a strictly wider \`sandbox_permissions\` requires a non-empty \`justification\` so the user can be asked to approve that one command. Retry with a justification, or use the terminal tools when available or delegate the shell work to a teammate.`
+  }
+  return undefined
+}
+
+/**
+ * Resolve the Session's current effective sandbox mode through the optional
+ * sandboxPolicy service. Returns undefined when the service is absent, the
+ * resolution throws, or the result is not a known mode; the gate then denies
+ * (fail closed).
+ * @param {object} ctx - Host plugin context.
+ * @param {object} agent - the Lead whose Session is resolved.
+ * @returns {string|undefined} effective sandbox mode, or undefined.
+ */
+function currentSandboxMode(ctx, agent) {
+  try {
+    const sandboxPolicy = typeof ctx.get === 'function' ? ctx.get('sandboxPolicy') : undefined
+    if (sandboxPolicy === undefined || typeof sandboxPolicy.resolve !== 'function') return undefined
+    const policy = sandboxPolicy.resolve({ session: agent.session })
+    return isSandboxMode(policy?.mode) ? policy.mode : undefined
+  } catch {
+    return undefined
+  }
+}
 
 /**
  * Bounded attempts at a restriction whose candidate names are pruned from the
@@ -431,11 +559,12 @@ function joinQuoted(names) {
  *   tools (0/1/many grammar) and disappears when the list is empty. The
  *   follow-on clause mentions waiting only while `wait_agent` is denied and
  *   one-shot delegation only while `subagent` is.
- * - `shellHidden` / `writersHidden` / `readersHidden` gate the "cannot run shell
- *   commands", "cannot write or edit files", and "cannot read files, search the
- *   workspace, or view images" claims on whether `bash`/`pwsh`, `write`/`edit`,
+ * - `shellHidden` / `writersHidden` / `readersHidden` gate the shell statement,
+ *   the "cannot write or edit files" claim, and the "cannot read files, search
+ *   the workspace, or view images" claim on whether `bash`/`pwsh`, `write`/`edit`,
  *   and `read`/`read_image`/`glob`/`grep` are actually off the Lead's resolved
- *   allow list.
+ *   allow list. When a shell tool is visible, the contract states the
+ *   escalation-only rule instead of claiming the Lead cannot run shell commands.
  *
  * The text never mentions plan mode: `exit_plan_mode` stays an enabled catalog
  * tool (making a plan is allowed), but this contract neither advertises nor
@@ -453,7 +582,7 @@ function joinQuoted(names) {
  * cannot supply never fails a boot.
  * @param {object} [options] - the resolved policy.
  * @param {readonly string[]} [options.deny] - denied tools; defaults to the catalog guard defaults.
- * @param {boolean} [options.shellHidden] - whether `bash`/`pwsh` are hidden; defaults true.
+ * @param {boolean} [options.shellHidden] - whether `bash`/`pwsh` are hidden; defaults false (the catalog default makes them visible but escalation-only).
  * @param {boolean} [options.writersHidden] - whether `write`/`edit` are hidden; defaults true.
  * @param {boolean} [options.readersHidden] - whether `read`/`read_image`/`glob`/`grep` are hidden; defaults true.
  * @param {readonly string[]} [options.tools] - the resolved allow list, named as the Lead's own tools; defaults to the catalog ON list.
@@ -471,8 +600,10 @@ export function leadContract(options = {}) {
   const tools = Array.isArray(options?.tools)
     ? [...new Set(options.tools.filter(entry => typeof entry === 'string' && entry.length > 0))]
     : DEFAULT_LEAD_TOOLS
-  // Only an explicit `false` drops a claim: an unknown flag keeps today's text.
-  const shellHidden = options?.shellHidden !== false
+  // The catalog now makes shell tools visible but escalation-only. An omitted or
+  // unknown shellHidden therefore keeps the escalation wording; only an explicit
+  // true restores the "cannot run shell commands" claim.
+  const shellHidden = options?.shellHidden === true
   const writersHidden = options?.writersHidden !== false
   const readersHidden = options?.readersHidden !== false
 
@@ -495,6 +626,9 @@ export function leadContract(options = {}) {
     ? claims.join('')
     : `${claims.slice(0, -1).join(', ')}${claims.length > 2 ? ',' : ''} and ${claims[claims.length - 1]}`
   const restriction = joined === '' ? '' : ` ${joined[0].toUpperCase()}${joined.slice(1)}.`
+  const shellRule = shellHidden
+    ? ''
+    : ' Shell commands are escalation-only: use a shell tool only with a `sandbox_permissions` mode strictly wider than the current effective sandbox mode and a non-empty `justification`; the user must approve each call, normal shell calls are refused, and a session already at full access has no wider mode.'
 
   // Name the Lead's actual tools, derived from the resolved allow list, so the
   // text cannot go stale when the catalog changes. An empty list must not leave
@@ -506,7 +640,7 @@ export function leadContract(options = {}) {
 
   return `Non-blocking Lead
 
-You are a non-blocking Team Lead.${restriction} ${ownTools} This supersedes the Agent Teams instruction to wait for teammates before answering.
+You are a non-blocking Team Lead.${restriction}${shellRule} ${ownTools} This supersedes the Agent Teams instruction to wait for teammates before answering.
 
 Hand every part of the job out, and answer the user as soon as it is out.
 - Give each teammate a brief that states the goal, the exact files it may write, and how it must verify the result. To know those files or checks, you may create a reconnaissance task: deploy one teammate on a read-only task — recorded on the shared board like any other task — that states the question and asks for the facts (where the code lives, which files a change touches, how the result should be verified). End your turn; the report arrives as your next turn, and you split and brief the real work from it.
@@ -1009,13 +1143,43 @@ function constrain(agent, config, ctx) {
     }))
   }
 
+  // Shell tools are visible by default, but only as escalation requests. This
+  // per-Agent listener is prepended so a normal sandboxed shell call is refused
+  // before any later pre-execute policy can prompt the user; an eligible call
+  // delegates to the tool's own approve*Escalation path, which asks once. The
+  // listener never returns an `ask` decision itself, so there is no second
+  // approval prompt from this plugin. A registration failure falls back to a
+  // monotonic deny guard rather than leaving default-ON bash/pwsh ungated.
+  let shellGateAvailable = true
+  try {
+    if (typeof agent.ctx.on !== 'function') {
+      throw new Error('the Agent scope does not expose tools/pre-execute listeners')
+    }
+    const stopGate = agent.ctx.on('tools/pre-execute', async (execution, next) => {
+      if (execution?.agent !== agent || !SHELL_TOOL_NAMES.includes(execution?.name)) return next()
+      const mode = currentSandboxMode(ctx, agent)
+      const denial = shellEscalationDenial(execution.name, execution.arguments, mode)
+      return denial === undefined ? next() : { kind: 'deny', reason: denial }
+    }, { prepend: true })
+    if (typeof stopGate !== 'function') {
+      throw new Error('the Agent scope did not return a disposer for tools/pre-execute')
+    }
+    disposers.push(stopGate)
+  } catch (error) {
+    shellGateAvailable = false
+    warn(ctx, `${name}: the escalation-only shell gate could not be registered, so shell calls are refused for this Lead (${error instanceof Error ? error.message : String(error)})`)
+    disposers.push(scopedTools.guard(execution => SHELL_TOOL_NAMES.includes(execution.name)
+      ? 'Shell tools are unavailable for this Lead because the escalation-only gate could not be installed.'
+      : undefined))
+  }
+
   // The contract has to describe the surface the Lead really has: `deny` is the
   // resolved deny list, the shell/write/reading claims and the named tool list
   // follow the resolved allow list (`reachable === undefined` = unreadable scope,
   // so keep the catalog text).
-  const shellHidden = reachable === undefined
-    ? true
-    : !reachable.includes('bash') && !reachable.includes('pwsh')
+  const shellHidden = !shellGateAvailable || (reachable === undefined
+    ? false
+    : !reachable.includes('bash') && !reachable.includes('pwsh'))
   const writersHidden = reachable === undefined
     ? true
     : !reachable.includes('write') && !reachable.includes('edit')
@@ -1028,8 +1192,9 @@ function constrain(agent, config, ctx) {
   // the contract, so the named list excludes every class-`guard` row the allow
   // list keeps visible.
   const named = reachable === undefined
-    ? undefined
-    : reachable.filter(entry => !GUARD_TOOL_NAMES.includes(entry))
+    ? (shellGateAvailable ? undefined : DEFAULT_LEAD_TOOLS.filter(entry => !SHELL_TOOL_NAMES.includes(entry)))
+    : reachable.filter(entry => !GUARD_TOOL_NAMES.includes(entry)
+      && (shellGateAvailable || !SHELL_TOOL_NAMES.includes(entry)))
 
   try {
     disposers.push(prompt.section({

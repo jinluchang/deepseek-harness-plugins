@@ -3,14 +3,17 @@
 English | [中文](README.zh.md)
 
 A DeepSeek Harness bundle that adds a **Lead agent only leads** preset: a Team Lead
-that hands every job to teammates and stays available to the user. By default it
-cannot run shell commands, cannot read or search the workspace, cannot view
-images, cannot write files, and cannot wait for a teammate to finish — but it keeps
-every tool it needs to start a teammate, steer it, present the result, and answer:
+that hands every job to teammates and stays available to the user. Shell tools are
+available only as one-shot escalation requests approved by the user; normal
+sandboxed shell calls are refused. The Lead cannot read or search the workspace,
+cannot view images, cannot write files, and cannot wait for a teammate to finish —
+but it keeps every tool it needs to start a teammate, steer it, present the result,
+and answer:
 
 | | Standard Lead | Lead agent only leads |
 | --- | --- | --- |
-| Shell (`bash`), file writes (`write`, `edit`) | yes | **no** |
+| Shell (`bash`, `pwsh`) | yes | escalation requests only — strictly wider `sandbox_permissions` + `justification`, then user approval; normal calls refused |
+| File writes (`write`, `edit`) | yes | **no** |
 | Reading and search (`read`, `read_image`, `glob`, `grep`) | yes | **no** |
 | Jobs, scheduling, web, `subagent_fork`, workflow | yes | **no** |
 | `ask_user_question`, planning | yes | yes — Timeline tools (`timeline_tree` … `timeline_reply`) when the Timeline bundle is enabled, otherwise `todo_write` |
@@ -20,6 +23,20 @@ every tool it needs to start a teammate, steer it, present the result, and answe
 | `wait_agent` | yes | listed; **refused** by default |
 | `subagent_fork`, `list_subagent_models` | yes | **hidden** by default |
 | Teammates | standard | **standard** |
+
+`bash` and `pwsh` are **ON by default but escalation-only**. `constrain()` registers
+a per-Agent `tools/pre-execute` gate for both names. A normal call is denied; a
+call is allowed only when `sandbox_permissions` is strictly wider than the
+Session's current effective sandbox mode (resolved through `sandboxPolicy`) and
+`justification` is a non-empty string. That allowed call then reaches
+tool-bash/tool-pwsh's own `approve*Escalation` path, which asks the user for that
+one call; the gate never asks itself, so there is no double prompt. Equal or
+weaker targets, a missing/blank justification, unreadable arguments, an unknown
+mode, and any session already at `danger-full-access` (where no wider mode
+exists) are refused. If the effective mode cannot be resolved, or if the gate
+cannot be installed, shell calls are refused (fail closed). The gate is
+per-Agent: teammates keep their normal bash surface. The terminal tools are
+separate and follow their own policy.
 
 In the current DSH the delegation and messaging tools (`subagent`, `send_message`,
 `list_agents`, `wait_agent`) are ordinary **global** tools: the base bundle mounts
@@ -40,18 +57,22 @@ replacement (`send_message` / ending the turn); `subagent` is an ON-by-default
 guard row, because handing work out is the Lead's entire job.
 
 The Lead's **prompt contract is generated from the resolved policy**, so its
-refusal sentence names only the tools actually denied, its shell, writer, and
-reading claims follow the resolved allow list, and its closing claim sentence
-names the Lead's **actual preset tools** — derived from that same allow list, with
-the Team tools and the delegation tool kept as a generic phrase — so the text
-cannot go stale when the catalog changes. It never contradicts the permissions
-the Lead really has. `exit_plan_mode` stays an enabled tool — making a plan is
-allowed — but the contract never mentions plan mode or planning; it only names
-the tool inside the resolved list. `subagent_fork` and `list_subagent_models`
-stay ordinary `whitelist` rows hidden by default, and `list_subagent_models` is
-registered only when a preset mounts the delegation tool with
-`modelDiscovery: true`, so a profile whose delegation row omits it has no such
-tool.
+refusal sentence names only the tools actually denied, its shell statement,
+writer, and reading claims follow the resolved allow list, and its closing claim
+sentence names the Lead's **actual preset tools** — derived from that same allow
+list, with the Team tools and the delegation tool kept as a generic phrase — so
+the text cannot go stale when the catalog changes. When a shell tool is visible
+and its gate is installed, the contract states the escalation-only rule (strictly wider
+`sandbox_permissions`, non-empty `justification`, user approval, and no wider
+mode at full access); when both shell tools are hidden — or the gate could not be
+installed and the fallback guard denies them — it says the Lead cannot run shell
+commands. It never contradicts the permissions the Lead really has.
+`exit_plan_mode` stays an enabled tool — making a plan is allowed — but the
+contract never mentions plan mode or planning; it only names the tool inside the
+resolved list. `subagent_fork` and `list_subagent_models` stay ordinary
+`whitelist` rows hidden by default, and `list_subagent_models` is registered only
+when a preset mounts the delegation tool with `modelDiscovery: true`, so a
+profile whose delegation row omits it has no such tool.
 
 Teammates are ordinary agents: they may block, they may wait on each other, and
 they do the writing. The restriction and the guard apply to the Lead's own Agent
@@ -170,9 +191,11 @@ not-toggleable rows; the group headers are packages):
 - **Whitelist** (40) — preset-, global-, or dynamically offered tools; ON keeps
   the tool, OFF hides it. Defaults ON: `ask_user_question`, the five Timeline tools
   (`timeline_tree`, `timeline_tasks`, `timeline_pull`, `timeline_read`,
-  `timeline_reply`), `todo_write`, `exit_plan_mode`, `present`; every other row
-  — the four reading tools (`read`, `read_image`, `glob`, `grep`) included —
-  defaults OFF.
+  `timeline_reply`), `todo_write`, `bash`, `pwsh`, `exit_plan_mode`, `present`;
+  every other row — the four reading tools (`read`, `read_image`, `glob`, `grep`)
+  included — defaults OFF. `bash` and `pwsh` are visible only through the
+  escalation-only gate described above; turning them OFF is still the way to hide
+  the escalation path entirely.
 
   The five Timeline tools and `todo_write` are a mutually exclusive planning
   pair: while the Timeline bundle is enabled (any Timeline tool visible) the
@@ -215,9 +238,9 @@ page can be read as "this is what the Lead will be told". `client.js` mirrors th
 `leadContract()` and the same keep/deny resolution (catalog toggles, or a legacy
 `leadTools`/`denyTools` array wholesale — the quote follows that override too, because the
 toggles stop driving policy then), and `verify.mjs` compares the two builders byte for byte for
-the catalog default, an `ask_user_question`-off selection, a `bash`-on selection, a `grep`-only
-selection (which pins the `readersHidden` branch), and a legacy
-override. Honest limit: the client derives the three capability claims and the named tool list
+the catalog default, an `ask_user_question`-off selection, a `bash`/`pwsh`-off selection (which
+pins the hidden-shell branch), a `grep`-only selection (which pins the `readersHidden` branch),
+and a legacy override. Honest limit: the client derives the shell statement, the writer/reading claims, and the named tool list
 from this page's catalog plus the toggles and cannot read the host's live `reachable` scope, so
 a tool the profile does not mount still appears in the preview, where the live prompt drops it.
 The quote updates with every toggle, because it is computed from the same live snapshot the rows
@@ -225,9 +248,11 @@ render.
 
 Toggles are **volatile**: an edit is committed into the running config without
 remounting the plugin, so it applies to **Leads constrained afterwards**; a Lead
-that is already constrained keeps the surface it was constrained with. The first
-install needs one Host restart for the client half to be discovered; later
-`client.js` edits hot-reload.
+that is already constrained keeps the surface it was constrained with. The
+escalation-only shell gate and the default-ON shell rows are **host plugin code**:
+restart the Host so the running plugin reloads and existing Leads are
+re-constrained. The first install needs one Host restart for the client half to be
+discovered; later `client.js` edits hot-reload.
 
 The bundle ships **no `node_modules`**. `index.js` resolves the config-schema
 library (`@deepseek-ai/schemastery`) from the Host that loaded it: a normal
@@ -252,7 +277,7 @@ one only if you mean it — and the page shows a notice while one is set.
 | File | What it is |
 | --- | --- |
 | `cordis.patch.yml` | Two host rows: the plugin, and the preset declaration. |
-| `index.js` | The plugin: per-Agent restriction, denial guard, prompt contract, catalog, `Config`. |
+| `index.js` | The plugin: per-Agent restriction, denial guard, escalation-only shell gate, prompt contract, catalog, `Config`. |
 | `client.js` | Client half: the `Lead agent only leads` detail page and the mirrored `LEAD_TOOL_CATALOG`. |
 | `locale/*.json` | Marketplace metadata (title/description). |
 | `verify.mjs` | Offline check suite — `node verify.mjs`. |
@@ -269,7 +294,7 @@ are the manual equivalent:
   config:
     preset: lead-agent-only-leads     # which preset gets the contract
     tools:                            # per-tool toggles; absent key = catalog default
-      bash: true
+      bash: false                     # optional: hide the escalation-only shell path (default ON)
     leadTools: [ask_user_question, todo_write]   # legacy: explicit keep list, wins wholesale
     denyTools: []                     # legacy: explicit deny list; [] removes the guard
 ```
@@ -286,8 +311,8 @@ node verify.mjs
 ```
 
 The checks cover the pure helpers, the `Config` schema shape, the catalog and its
-defaults (the reading tools off, `exit_plan_mode` and `present` on, in catalog
-order), the live-universe merge (`buildLiveCatalog()`: catalog order kept, extras
+defaults (the reading tools off, `bash`/`pwsh`, `exit_plan_mode`, and `present` on,
+in catalog order), the live-universe merge (`buildLiveCatalog()`: catalog order kept, extras
 appended sorted with terminal-bundle tools default ON and other extras default OFF,
 graceful degradation on a throwing root), the live-mirror enforcement rule (an
 explicitly toggled-ON catalog-external tool survives `constrain()`, an untoggled
@@ -303,6 +328,11 @@ actually registers under a delegation opt-in override shape), the plugin's
 behaviour against a model of the inherited surface (the preset rows plus the base
 bundle's inherited Team rows, tools that their provider offers only after Team or
 plan mode turns on, and a scope that does not mount `exit_plan_mode`), the
+escalation-only shell gate (normal/equal/weaker calls denied, strictly wider
+`workspace-write`/`danger-full-access` requests delegated, missing/blank
+justification and malformed arguments refused, per-Session mode resolution,
+full-access refusal, missing/throwing/unknown `sandboxPolicy` failing closed, a
+teammate left ungated, and install failure falling back to a deny guard), the
 toggle→keep/deny mapping including the all-off and unknown-names cases, the
 classification contract (the creation header never decides, the Session
 projection does, a registry that activates after apply re-reconciles and releases

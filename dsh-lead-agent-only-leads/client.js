@@ -63,8 +63,8 @@ window.__ModuleLoader__.load({
       { name: 'timeline_read', klass: 'whitelist', def: true },
       { name: 'timeline_reply', klass: 'whitelist', def: true },
       { name: 'todo_write', klass: 'whitelist', def: true },
-      { name: 'bash', klass: 'whitelist', def: false },
-      { name: 'pwsh', klass: 'whitelist', def: false },
+      { name: 'bash', klass: 'whitelist', def: true },
+      { name: 'pwsh', klass: 'whitelist', def: true },
       { name: 'write', klass: 'whitelist', def: false },
       { name: 'edit', klass: 'whitelist', def: false },
       { name: 'job_output', klass: 'whitelist', def: false },
@@ -252,8 +252,8 @@ window.__ModuleLoader__.load({
       'tool.timeline_read.desc': 'Reads Timeline state, including discussion context. Kept.',
       'tool.timeline_reply.desc': 'Replies to a Timeline discussion thread. Kept: the Lead relays and records the discussion.',
       'tool.todo_write.desc': 'Tracks a short todo list in the session. Fallback: kept only when no Timeline tool is mounted; with the Timeline bundle enabled the timeline_* tools replace it.',
-      'tool.bash.desc': 'Runs shell commands. Turning this on lets the Lead start long jobs and block on them — the mode exists to keep the Lead answering instead.',
-      'tool.pwsh.desc': 'Runs PowerShell commands (Windows only). Turning this on re-introduces blocking shell work.',
+      'tool.bash.desc': 'Runs bash only as one-shot escalation requests: normal calls are refused; request a wider sandbox_permissions with a justification for user approval.',
+      'tool.pwsh.desc': 'Runs PowerShell only as one-shot escalation requests: normal calls are refused; request a wider sandbox_permissions with a justification for user approval.',
       'tool.write.desc': 'Writes files. Turning this on makes the Lead do the writing instead of briefing a teammate.',
       'tool.edit.desc': 'Edits files. Turning this on makes the Lead do the writing instead of briefing a teammate.',
       'tool.job_output.desc': 'Reads output from a background job. Only useful with the shell tools on.',
@@ -333,8 +333,8 @@ window.__ModuleLoader__.load({
       'tool.timeline_read.desc': '读取 Timeline 状态，包括讨论上下文。予以保留。',
       'tool.timeline_reply.desc': '回复 Timeline 讨论帖。予以保留：Lead 负责转达并记录讨论。',
       'tool.todo_write.desc': '在会话中维护一份简短的待办列表。回退工具：仅在没有挂载任何 Timeline 工具时保留；启用 Timeline 扩展后由 timeline_* 工具取代。',
-      'tool.bash.desc': '运行 shell 命令。开启后 Lead 可以启动长任务并阻塞等待——该模式存在的意义正是让 Lead 保持可应答。',
-      'tool.pwsh.desc': '运行 PowerShell 命令（仅 Windows）。开启后会重新引入阻塞式 shell 工作。',
+      'tool.bash.desc': '仅以一次性提权请求的方式运行 bash：普通调用会被拒绝；调用时需请求更宽的 sandbox_permissions 并附带 justification，由用户批准。',
+      'tool.pwsh.desc': '仅以一次性提权请求的方式运行 PowerShell（仅 Windows）：普通调用会被拒绝；调用时需请求更宽的 sandbox_permissions 并附带 justification，由用户批准。',
       'tool.write.desc': '写入文件。开启后由 Lead 自己写作，而不是交给队友。',
       'tool.edit.desc': '编辑文件。开启后由 Lead 自己修改，而不是交给队友。',
       'tool.job_output.desc': '读取后台任务的输出。仅在开启 shell 工具后有用。',
@@ -682,8 +682,10 @@ window.__ModuleLoader__.load({
       const tools = Array.isArray(options?.tools)
         ? [...new Set(options.tools.filter(entry => typeof entry === 'string' && entry.length > 0))]
         : DEFAULT_PREVIEW_TOOLS
-      // Only an explicit `false` drops a claim: an unknown flag keeps today's text.
-      const shellHidden = options?.shellHidden !== false
+      // The catalog now makes shell tools visible but escalation-only. An omitted
+      // or unknown shellHidden keeps the escalation wording; only an explicit true
+      // restores the "cannot run shell commands" claim.
+      const shellHidden = options?.shellHidden === true
       const writersHidden = options?.writersHidden !== false
       const readersHidden = options?.readersHidden !== false
 
@@ -706,6 +708,9 @@ window.__ModuleLoader__.load({
         ? claims.join('')
         : `${claims.slice(0, -1).join(', ')}${claims.length > 2 ? ',' : ''} and ${claims[claims.length - 1]}`
       const restriction = joined === '' ? '' : ` ${joined[0].toUpperCase()}${joined.slice(1)}.`
+      const shellRule = shellHidden
+        ? ''
+        : ' Shell commands are escalation-only: use a shell tool only with a `sandbox_permissions` mode strictly wider than the current effective sandbox mode and a non-empty `justification`; the user must approve each call, normal shell calls are refused, and a session already at full access has no wider mode.'
 
       // Name the Lead's actual tools, derived from the resolved allow list, so the
       // text cannot go stale when the catalog changes. An empty list must not leave
@@ -717,7 +722,7 @@ window.__ModuleLoader__.load({
 
       return `Non-blocking Lead
 
-You are a non-blocking Team Lead.${restriction} ${ownTools} This supersedes the Agent Teams instruction to wait for teammates before answering.
+You are a non-blocking Team Lead.${restriction}${shellRule} ${ownTools} This supersedes the Agent Teams instruction to wait for teammates before answering.
 
 Hand every part of the job out, and answer the user as soon as it is out.
 - Give each teammate a brief that states the goal, the exact files it may write, and how it must verify the result. To know those files or checks, you may create a reconnaissance task: deploy one teammate on a read-only task — recorded on the shared board like any other task — that states the question and asks for the facts (where the code lives, which files a change touches, how the result should be verified). End your turn; the report arrives as your next turn, and you split and brief the real work from it.

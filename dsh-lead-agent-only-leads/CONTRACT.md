@@ -151,13 +151,16 @@ preset.
 Kept from the preset (the catalog `whitelist` default): `ask_user_question`,
 the five Timeline tools (`timeline_tree`, `timeline_tasks`, `timeline_pull`,
 `timeline_read`, `timeline_reply`) when the Timeline bundle is enabled, or the
-`todo_write` fallback when it is not, `exit_plan_mode`, `present`. The five
+`todo_write` fallback when it is not, `bash`, `pwsh`, `exit_plan_mode`,
+`present`. The five
 Timeline tools and `todo_write` are a mutually exclusive planning pair: while
 any Timeline tool is visible it is the planning tool and `todo_write` steps
 aside; with no Timeline tool visible (the Timeline bundle not enabled)
 `todo_write` is restored so the Lead never loses a planning tool. The Lead
-cannot read, search, or view
-images: what it needs to know arrives in a teammate's report. `exit_plan_mode`
+cannot read, search, write, or view images: what it needs to know arrives in a
+teammate's report. `bash`/`pwsh` are visible only through the per-Agent
+escalation-only gate described below, never for a normal sandboxed call.
+`exit_plan_mode`
 stays an enabled tool — making a plan is allowed — but the contract never mentions
 plan mode or planning: it only names the tool inside the resolved tool list. Plan
 mode itself is session state the user enters (the `/plan` command or the composer).
@@ -205,9 +208,13 @@ tools present in the resolved deny list (singular/plural grammar, and the clause
 is omitted entirely for an empty list), its "do not count on waiting" clause
 appears only while `wait_agent` is denied, its "delegation" clause only
 while `subagent` is (a profile toggle or a legacy `denyTools` can deny it), and its "cannot run shell
-commands" / "cannot write or edit files" / "cannot read files, search the
-workspace, or view images" claims appear
-only while `bash`/`pwsh`, `write`/`edit`, and
+commands" claim appears only while both `bash` and `pwsh` are off the resolved
+allow list or the gate could not be installed; while either shell tool is visible
+with the gate active it instead states the
+escalation-only rule (strictly wider `sandbox_permissions`, non-empty
+`justification`, user approval, no wider mode at full access). The "cannot
+write or edit files" and "cannot read files, search the workspace, or view
+images" claims appear only while `write`/`edit` and
 `read`/`read_image`/`glob`/`grep` are off the resolved allow list. The closing
 sentence of that paragraph names the Lead's **actual** tools, derived from the same
 resolved allow list (1/2/many joining; the Team tools stay a generic trailing phrase),
@@ -217,7 +224,7 @@ inside that list, whatever the resolved list keeps. `leadContract()` called with
 arguments still returns the catalog-default text byte for byte.
 
 Hidden, because the preset or the base bundle mounts them and the restriction
-filters them: `read`, `read_image`, `glob`, `grep`, `bash`, `pwsh`, `write`,
+filters them: `read`, `read_image`, `glob`, `grep`, `write`,
 `edit`, `job_*`, `schedule_*`, `web_search`, `web_fetch`, `subagent_fork`,
 `list_subagent_models`, `workflow`, `skill`. A tool that is not visible is also
 absent from the prompt, because each tool's own prompt section gates on its
@@ -225,6 +232,52 @@ visibility. (`subagent_fork` and `list_subagent_models` stay hidden: they are
 `whitelist` rows, not always-kept `guard` rows. Plan mode is not in this list and
 not in the text: making a plan stays allowed through `exit_plan_mode`, which the
 contract never advertises.)
+
+## Escalation-only shell
+
+`bash` and `pwsh` are catalog `whitelist` rows that default ON, but they are not
+normal sandboxed tools for a Lead. For each constrained Lead, `constrain()`
+registers a prepended per-Agent `tools/pre-execute` listener
+(`agent.ctx.on(...)`). It applies only when `exec.agent === agent` and
+`exec.name` is `bash` or `pwsh`; other tools and teammates pass through
+untouched.
+
+At call time the listener resolves the Session's current effective sandbox mode
+through the optional `sandboxPolicy` service:
+`sandboxPolicy.resolve({ session: agent.session }).mode`. It denies when:
+
+- the arguments are not an object, or `sandbox_permissions` is not one of the
+  known sandbox modes;
+- the Session is already at `danger-full-access`, because no mode is wider (the
+  Full access preset also sets approval policy `never`);
+- `sandbox_permissions` is absent, equal to, or weaker than the effective mode,
+  so an equal/weaker no-op escalation cannot bypass the gate;
+- `justification` is missing or blank, because tool-bash/tool-pwsh only call
+  their approval path when both fields are present;
+- the `sandboxPolicy` service or effective mode cannot be read at all (fail
+  closed).
+
+Only a strictly wider valid `sandbox_permissions` with a non-empty
+`justification` delegates to `next()`. The gate never returns an `ask` decision
+and never calls approval itself. The eligible call reaches tool-bash or
+tool-pwsh, whose `approve*Escalation` calls `ctx.approval` once for that one
+call. Because the listener is prepended, a normal call is refused before later
+pre-execute policy can prompt; because the gate returns no `ask`, it adds no
+second approval prompt of its own.
+
+Refusal reasons are the model-facing strings in `shellEscalationDenial()`: a
+normal call is told to request a strictly wider `sandbox_permissions` with a
+non-empty `justification`; a full-access Session is told no wider mode exists;
+unknown mode/arguments fail closed. Every reason offers the terminal tools
+(when available) or delegation as the alternative. If the per-Agent listener
+cannot be registered, `constrain()` logs one warning and registers a monotonic
+`tools.guard` that denies both shell names for that Lead, so default-ON shell
+tools never become ungated; the contract then uses its hidden-shell branch for
+that Lead. Toggle `tools.bash`/`tools.pwsh` false to hide the
+escalation path entirely for Leads constrained afterwards. The gate and the
+default-ON catalog rows are host-plugin code: a running Host must restart so the
+plugin reloads and existing Leads are re-constrained; a profile `tools` edit
+alone does not remount the plugin.
 
 ## Per-tool toggles (the detail page)
 
@@ -239,16 +292,17 @@ verbatim and `verify.mjs` deep-compares the two.
 | `guard` | 9 | Always named in the allow list ⇒ stays listed; OFF ⇒ denied by the guard; ON ⇒ no denial. |
 | `none` | 6 | No effect. Rendered inoperative: `/goal`, `/plan`, `/compact` (commands, not tools), `plugin_manager`, `plugin_market` (disabled rows), `structured_output` (child-only). |
 
-Defaults — ON is what the Lead can use today (9 + 8):
+Defaults — ON is what the Lead can use today (11 + 8):
 
 - ON: `ask_user_question`, `timeline_tree`, `timeline_tasks`, `timeline_pull`,
-  `timeline_read`, `timeline_reply`, `todo_write`, `exit_plan_mode`, `present`
-  (whitelist)
+  `timeline_read`, `timeline_reply`, `todo_write`, `bash`, `pwsh`,
+  `exit_plan_mode`, `present` (whitelist; `bash`/`pwsh` only through the
+  escalation-only gate)
   and `subagent`, `send_message`, `list_agents`, `interrupt_agent`,
   `team_task_create`, `team_task_list`, `team_task_get`, `team_task_update`
   (guard).
 - OFF: `read`, `read_image`, `glob`, `grep`, `subagent_fork`,
-  `list_subagent_models` and every other `whitelist` row except the four above;
+  `list_subagent_models` and every other `whitelist` row except those above;
   `wait_agent` (guard).
 
 Semantics. A `whitelist` tool is kept iff `tools[name] ?? def`; a `guard` tool is
@@ -339,8 +393,9 @@ of `leadContract()` plus a mirror of the keep/deny resolution (catalog toggles, 
 a legacy `leadTools`/`denyTools` array wholesale — the quote follows the override,
 since the toggles do not drive policy then), and `verify.mjs` asserts the two
 builders agree byte for byte — the frozen no-argument text included — for the
-catalog default, an `ask_user_question`-off selection, a `bash`-on selection, a
-`grep`-only selection (which pins the `readersHidden` branch), and
+catalog default, an `ask_user_question`-off selection, a `bash`/`pwsh`-off
+selection (which pins the hidden-shell branch), a `grep`-only selection (which
+pins the `readersHidden` branch), and
 a legacy override. Honest limitation: the host derives
 `shellHidden`/`writersHidden`/`readersHidden` and the named tool list from the
 live `reachable` scope `constrain()` reads, which the client cannot see; the
@@ -374,7 +429,7 @@ registries can offer them, and dropped when their feature is not mounted.
 - every `whitelist` toggle off keeps exactly the class-`guard` rows (the
   delegation tool and the Team tools), never the whole surface;
 - a **toggle-derived** list whose names are all absent from the scope (every
-  default off and only `pwsh` on, say, on Linux) behaves the same way, and the
+  whitelist toggle off except `pwsh`, say, on Linux) behaves the same way, and the
   warning names the tools that are not mounted. This path is reachable from the
   page, so it fails closed rather than handing the Lead `bash` and `write`;
 - names known but **none restrictable** (an Agent-scope tool) also keeps
@@ -435,13 +490,13 @@ page is absent because no namespace is served.
    required teammates before giving the final answer" lives. The section names
    that instruction and supersedes it. Its body is generated from the resolved
    keep/deny lists, so it describes the surface the Lead actually has: the
-   refusal sentence, the shell/writer/reading claims, and the resolved tool list it
+   refusal sentence, the shell statement, the writer/reading claims, and the resolved tool list it
    closes with each follow the policy `constrain()` resolved, and an unreadable
    scope keeps the conservative catalog wording. The text never mentions plan mode
    (only the `exit_plan_mode` tool name may appear, inside that list). The
-   no-argument `leadContract()` text is the frozen catalog-default text (1694 UTF-8
+   no-argument `leadContract()` text is the frozen catalog-default text (1980 UTF-8
    bytes, sha256
-   `e75080734094e961e90f7b27861790679283346266b8bfacac0ee1be089f53bb`), and
+   `4e4996e36d090d880417e8af45044b9e5f1e262e155174a7faec5f0fbe7982f1`), and
    `verify.mjs` asserts those exact values.
 6. The plugin fails safe. A configured name the registry rejects is dropped and
    the remaining allow list still applies. Everything that resolves to "keep
@@ -469,6 +524,15 @@ page is absent because no namespace is served.
    `tools[name] = true`. Either default applies only to Leads constrained
    afterwards. The page's fallback (malformed payload, refused call, timeout, no
    connection) is the static baseline, and no failure path changes enforcement.
+9. Default-ON `bash`/`pwsh` are escalation-only. The per-Agent `tools/pre-execute`
+   gate permits a call only when the Session's current effective mode resolves,
+   `sandbox_permissions` is a valid mode strictly wider than that mode, and
+   `justification` is a non-empty string; otherwise it denies before any approval.
+   It never returns `ask`, so the eligible call reaches tool-bash/tool-pwsh's
+   `approve*Escalation` exactly once. A `danger-full-access` Session has no wider
+   mode and denies every shell call. Missing/throwing/unknown `sandboxPolicy`,
+   malformed arguments, and gate-registration failure all fail closed. The gate is
+   per-Agent and released with the Lead; teammates are unaffected.
 
 ## Non-goals
 
@@ -477,6 +541,10 @@ page is absent because no namespace is served.
   Team tools here, changing every other session's Team tools for one catalog
   entry that is already refused.
 - It does not stop teammates from waiting on each other. That is their job.
+- It does not let the Lead run normal sandboxed shell commands. `bash`/`pwsh`
+  default ON only to request a strictly wider permission with the user's
+  one-shot approval; every other shell call is refused, and a session already at
+  `danger-full-access` has no wider mode to request.
 - It does not make the Lead permanently blind. `read`, `read_image`, `glob`, and
   `grep` stay in the catalog and on the detail page, so a profile can turn them
   back on for the Lead; by default they are OFF, and a teammate does the reading

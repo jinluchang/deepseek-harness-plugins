@@ -130,7 +130,8 @@ const TIMELINE_TOOLS = [
  * (`resolvePlanningTools`), so the catalog default keeps both and the
  * restriction keeps exactly one set. A Lead talks to the user, plans on
  * Timeline (or falls back to Todo), and can submit a plan; it cannot read,
- * search, write, or run anything.
+ * search, or write, and shell tools are reachable only to make one-shot
+ * escalation requests.
  */
 const KEPT_BY_DEFAULT = [
   'ask_user_question',
@@ -140,6 +141,8 @@ const KEPT_BY_DEFAULT = [
   'timeline_read',
   'timeline_reply',
   'todo_write',
+  'bash',
+  'pwsh',
   'exit_plan_mode',
   'present',
 ]
@@ -195,6 +198,7 @@ function makeAgent({
   let allow
   const guards = []
   const sections = new Map()
+  const preExecute = []
   // A deferred tool is mounted and restrictable, but its feature has not
   // offered it to this Agent yet (Team mode off, plan mode inactive). DSH lets
   // `restrict({ allow })` name such an included entry in advance; it becomes
@@ -232,11 +236,27 @@ function makeAgent({
   }
   // The real registry binds a preset to the Agent's scope, so the preset id
   // travels on the scope, not on the session header.
-  agent.ctx = { tools, systemPrompt, __preset: preset }
+  agent.ctx = {
+    tools,
+    systemPrompt,
+    __preset: preset,
+    on: (event, listener, options) => {
+      if (event !== 'tools/pre-execute') return () => false
+      if (options === true || options?.prepend === true) preExecute.unshift(listener)
+      else preExecute.push(listener)
+      return () => {
+        const at = preExecute.indexOf(listener)
+        if (at < 0) return false
+        preExecute.splice(at, 1)
+        return true
+      }
+    },
+  }
   return {
     agent,
     guards,
     sections,
+    preExecute,
     activeAllow: () => allow,
     names: visible,
     offer: (...names) => { for (const name of names) offered.add(name) },
@@ -250,7 +270,7 @@ function makeAgent({
  *   Loader entry tree doubles as the composition-readability capability probe).
  * @returns {object} the context, an event emitter, and a teardown helper.
  */
-function makeHost({ agents = [], presets, teams, settings, loader, tools } = {}) {
+function makeHost({ agents = [], presets, teams, settings, loader, tools, sandboxPolicy } = {}) {
   const listeners = new Map()
   const effects = []
   const warnings = []
@@ -267,6 +287,7 @@ function makeHost({ agents = [], presets, teams, settings, loader, tools } = {})
   if (teams !== undefined) services.set('agentTeams', teams)
   if (settings !== undefined) services.set('settings', settings)
   if (loader !== undefined) services.set('loader', loader)
+  if (sandboxPolicy !== undefined) services.set('sandboxPolicy', sandboxPolicy)
   /** `ctx.inject` children waiting for every dependency to appear. */
   const injections = []
   const settingsFace = {
@@ -332,6 +353,43 @@ function makeHost({ agents = [], presets, teams, settings, loader, tools } = {})
   return { host, warnings, presentations }
 }
 
+/**
+ * Run one Agent's tools/pre-execute waterfall in registration order.
+ * The fake `ctx.on` records listeners in that order; `prepend` listeners sit
+ * first, matching the real Cordis waterfall. A listener that returns a
+ * decision without calling `next` short-circuits, exactly as in the pipeline.
+ * @param {object} face - a makeAgent() result.
+ * @param {object} [execution] - tool name, arguments, and optional agent.
+ * @returns {Promise<{kind: string, reason?: string}>} the first decision.
+ */
+function runPreExecute(face, execution = {}) {
+  const exec = { agent: face.agent, ...execution }
+  let index = 0
+  const next = () => {
+    const listener = face.preExecute[index++]
+    if (listener === undefined) return Promise.resolve({ kind: 'allow' })
+    return Promise.resolve(listener(exec, next))
+  }
+  return next()
+}
+
+/**
+ * A mutable fake sandboxPolicy service: its mode can change between calls, and
+ * the special mode "throw" models a resolver failure. The gate must resolve per
+ * call, never cache this at constrain time.
+ * @param {string} [mode] - initial effective mode.
+ * @returns {{mode: string, resolve: () => {mode: string}}} the fake service.
+ */
+function makeSandboxPolicy(mode = 'workspace-write') {
+  return {
+    mode,
+    resolve() {
+      if (this.mode === 'throw') throw new Error('sandbox policy unavailable')
+      return { mode: this.mode }
+    },
+  }
+}
+
 const results = []
 /**
  * Record one check.
@@ -341,6 +399,16 @@ const results = []
 function check(label, body) {
   try {
     body()
+    results.push({ label, ok: true })
+  } catch (error) {
+    results.push({ label, ok: false, error: `${error instanceof Error ? error.stack ?? error.message : String(error)}` })
+  }
+}
+
+/** Async counterpart of `check()` for waterfall and other awaited behaviour. */
+async function checkAsync(label, body) {
+  try {
+    await body()
     results.push({ label, ok: true })
   } catch (error) {
     results.push({ label, ok: false, error: `${error instanceof Error ? error.stack ?? error.message : String(error)}` })
@@ -427,7 +495,7 @@ check('leadContract states the non-blocking contract and supersedes the wait rul
  * `leadContract({})`, and `leadContract({ deny: catalog.deny })` must all return
  * it byte for byte.
  */
-const FROZEN_CONTRACT_TEXT = "Non-blocking Lead\n\nYou are a non-blocking Team Lead. You cannot run shell commands, you cannot write or edit files, you cannot read files, search the workspace, or view images, and `wait_agent` is refused — do not count on waiting. Your own tools are `ask_user_question`, `timeline_tree`, `timeline_tasks`, `timeline_pull`, `timeline_read`, `timeline_reply`, `exit_plan_mode`, and `present`, plus the Team tools; everything else the preset mounts is off your list. This supersedes the Agent Teams instruction to wait for teammates before answering.\n\nHand every part of the job out, and answer the user as soon as it is out.\n- Give each teammate a brief that states the goal, the exact files it may write, and how it must verify the result. To know those files or checks, you may create a reconnaissance task: deploy one teammate on a read-only task — recorded on the shared board like any other task — that states the question and asks for the facts (where the code lives, which files a change touches, how the result should be verified). End your turn; the report arrives as your next turn, and you split and brief the real work from it.\n- Record ownership and dependencies on the shared task board (team_task_*), and use list_agents to see who is running.\n- Use send_message to steer a teammate or to wake an inactive one; a teammate report arrives as a new turn, and the next user message can arrive at any time.\n- Teammates do the reading, searching, and writing; you brief and coordinate. Use ask_user_question when the decision is the user's to make.\n- Assemble the final answer from teammate reports. When a report you need is missing, send_message that teammate and end your turn."
+const FROZEN_CONTRACT_TEXT = "Non-blocking Lead\n\nYou are a non-blocking Team Lead. You cannot write or edit files, you cannot read files, search the workspace, or view images, and `wait_agent` is refused — do not count on waiting. Shell commands are escalation-only: use a shell tool only with a `sandbox_permissions` mode strictly wider than the current effective sandbox mode and a non-empty `justification`; the user must approve each call, normal shell calls are refused, and a session already at full access has no wider mode. Your own tools are `ask_user_question`, `timeline_tree`, `timeline_tasks`, `timeline_pull`, `timeline_read`, `timeline_reply`, `bash`, `pwsh`, `exit_plan_mode`, and `present`, plus the Team tools; everything else the preset mounts is off your list. This supersedes the Agent Teams instruction to wait for teammates before answering.\n\nHand every part of the job out, and answer the user as soon as it is out.\n- Give each teammate a brief that states the goal, the exact files it may write, and how it must verify the result. To know those files or checks, you may create a reconnaissance task: deploy one teammate on a read-only task — recorded on the shared board like any other task — that states the question and asks for the facts (where the code lives, which files a change touches, how the result should be verified). End your turn; the report arrives as your next turn, and you split and brief the real work from it.\n- Record ownership and dependencies on the shared task board (team_task_*), and use list_agents to see who is running.\n- Use send_message to steer a teammate or to wake an inactive one; a teammate report arrives as a new turn, and the next user message can arrive at any time.\n- Teammates do the reading, searching, and writing; you brief and coordinate. Use ask_user_question when the decision is the user's to make.\n- Assemble the final answer from teammate reports. When a report you need is missing, send_message that teammate and end your turn."
 
 /**
  * The frozen text for a scope WITHOUT the Timeline bundle: the frozen
@@ -462,8 +530,8 @@ function mentionsPlanning(text) {
 check('leadContract() with no arguments is the frozen catalog-default text', () => {
   const text = leadContract()
   assert.equal(text, FROZEN_CONTRACT_TEXT)
-  assert.equal(Buffer.byteLength(text, 'utf8'), 1694, 'the frozen text is 1694 UTF-8 bytes')
-  assert.equal(createHash('sha256').update(text, 'utf8').digest('hex'), 'e75080734094e961e90f7b27861790679283346266b8bfacac0ee1be089f53bb')
+  assert.equal(Buffer.byteLength(text, 'utf8'), 1980, 'the frozen text is 1980 UTF-8 bytes')
+  assert.equal(createHash('sha256').update(text, 'utf8').digest('hex'), '4e4996e36d090d880417e8af45044b9e5f1e262e155174a7faec5f0fbe7982f1')
   assert.equal(leadContract({}), FROZEN_CONTRACT_TEXT, 'an empty options object must also keep the frozen text')
   // The contract must not read as if it mentioned or encouraged planning, even
   // though `exit_plan_mode` stays an enabled catalog tool and is therefore named
@@ -476,16 +544,17 @@ check('leadContract() with no arguments is the frozen catalog-default text', () 
   assert.match(text, /you may create a reconnaissance task/, 'the reconnaissance flow lives inside the brief bullet')
   assert.equal(/\bwait|\bblock/i.test(RECON_BULLET), false, 'the reconnaissance bullet must not introduce blocking language')
   // The claim paragraph names the resolved tools and the generic Team-tools phrase.
-  assert.match(text, /Your own tools are `ask_user_question`, `timeline_tree`, `timeline_tasks`, `timeline_pull`, `timeline_read`, `timeline_reply`, `exit_plan_mode`, and `present`, plus the Team tools; everything else the preset mounts is off your list\./)
+  assert.match(text, /Your own tools are `ask_user_question`, `timeline_tree`, `timeline_tasks`, `timeline_pull`, `timeline_read`, `timeline_reply`, `bash`, `pwsh`, `exit_plan_mode`, and `present`, plus the Team tools; everything else the preset mounts is off your list\./)
 })
 
 check('leadContract({ deny: [] }) states no refusal clause at all', () => {
   const text = leadContract({ deny: [] })
-  assert.equal(text.includes('refused'), false, 'an empty deny list must not claim a refusal')
+  assert.equal(text.includes('is refused'), false, 'an empty deny list must not claim a tool refusal')
   assert.equal(text.includes('wait_agent'), false)
   assert.equal(text.includes('subagent'), false)
   assert.equal(text.includes('list_subagent_models'), false)
-  assert.match(text, /You cannot run shell commands, you cannot write or edit files, and you cannot read files, search the workspace, or view images\./)
+  assert.match(text, /You cannot write or edit files and you cannot read files, search the workspace, or view images\./)
+  assert.match(text, /Shell commands are escalation-only:/)
   assert.match(text, /supersedes the Agent Teams instruction/i)
 })
 
@@ -505,14 +574,15 @@ check('leadContract defaults follow the catalog; deny grammar and hidden flags a
     assert.equal(leadContract().includes(`\`${denied}\``), true, `the default text must name ${denied}`)
   }
   // 0/1/many grammar for the refusal sentence.
-  assert.equal(leadContract({ deny: [] }).includes('refused'), false)
+  assert.equal(leadContract({ deny: [] }).includes('is refused'), false)
   assert.match(leadContract({ deny: ['subagent'] }), /`subagent` is refused/)
   assert.match(leadContract({ deny: ['wait_agent', 'subagent'] }), /`wait_agent` and `subagent` are refused/)
   const bare = leadContract({ deny: ['wait_agent'], shellHidden: false, writersHidden: false })
   assert.match(bare, /`wait_agent` is refused — do not count on waiting\./)
-  assert.equal(bare.includes('shell commands'), false, 'shellHidden: false must drop the shell claim')
+  assert.match(bare, /Shell commands are escalation-only:/, 'shellHidden: false must state the escalation rule')
+  assert.equal(bare.includes('You cannot run shell commands'), false, 'shellHidden: false must drop the hidden-shell claim')
   assert.equal(bare.includes('write or edit files'), false, 'writersHidden: false must drop the writer claim')
-  // An unknown flag (anything but an explicit `false`) keeps the catalog text.
+  // An omitted flag keeps the catalog text (shell tools are visible by default).
   assert.equal(leadContract({ deny: ['wait_agent'], shellHidden: undefined }), leadContract({ deny: ['wait_agent'] }))
 })
 
@@ -522,7 +592,8 @@ check('the catalog defaults keep the user-facing tools, the planner, and present
   // (`resolvePlanningTools`) keeps exactly one of them in the restriction.
   assert.deepEqual(catalog.keep, [
     'ask_user_question', 'timeline_tree', 'timeline_tasks', 'timeline_pull',
-    'timeline_read', 'timeline_reply', 'todo_write', 'exit_plan_mode', 'present',
+    'timeline_read', 'timeline_reply', 'todo_write', 'bash', 'pwsh',
+    'exit_plan_mode', 'present',
   ])
   assert.deepEqual(catalog.deny, ['wait_agent'], 'only the wait tool is denied by default')
   const onRows = LEAD_TOOL_CATALOG.filter(entry => entry.klass === 'whitelist' && entry.def).map(entry => entry.name)
@@ -559,13 +630,18 @@ check('the reading claim follows its flag, and no contract text mentions plannin
   assert.equal(readable.includes('read files'), false, 'readersHidden: false must drop the reading claim')
   assert.equal(readable.includes('search the workspace'), false)
   assert.equal(readable.includes('view images'), false)
-  assert.match(readable, /You cannot run shell commands, you cannot write or edit files, and `wait_agent`/)
+  assert.match(readable, /You cannot write or edit files and `wait_agent`/)
 
   const bare = leadContract({ readersHidden: false, shellHidden: false, writersHidden: false })
   assert.equal(bare.includes('read files'), false)
-  assert.equal(bare.includes('shell commands'), false)
+  assert.equal(bare.includes('You cannot run shell commands'), false)
+  assert.match(bare, /Shell commands are escalation-only:/)
   assert.equal(bare.includes('write or edit files'), false)
   assert.match(bare, /You are a non-blocking Team Lead\. `wait_agent`/)
+
+  const hiddenShell = leadContract({ deny: [], shellHidden: true, tools: [] })
+  assert.match(hiddenShell, /You cannot run shell commands/)
+  assert.equal(hiddenShell.includes('escalation-only'), false, 'shellHidden: true must drop the escalation rule')
 
   // No option drops the reconnaissance bullet, and `planEnabled` is not an
   // option at all any more: none of these texts may mention planning.
@@ -579,10 +655,11 @@ check('the claim paragraph names the actual resolved tool list', () => {
   const text = leadContract()
   // Default: exactly the catalog ON list (both planning sets, in catalog order),
   // plus the generic phrase.
-  assert.match(text, /Your own tools are `ask_user_question`, `timeline_tree`, `timeline_tasks`, `timeline_pull`, `timeline_read`, `timeline_reply`, `exit_plan_mode`, and `present`, plus the Team tools;/)
+  assert.match(text, /Your own tools are `ask_user_question`, `timeline_tree`, `timeline_tasks`, `timeline_pull`, `timeline_read`, `timeline_reply`, `bash`, `pwsh`, `exit_plan_mode`, and `present`, plus the Team tools;/)
   assert.deepEqual(catalogDefaults().keep, [
     'ask_user_question', 'timeline_tree', 'timeline_tasks', 'timeline_pull',
-    'timeline_read', 'timeline_reply', 'todo_write', 'exit_plan_mode', 'present',
+    'timeline_read', 'timeline_reply', 'todo_write', 'bash', 'pwsh',
+    'exit_plan_mode', 'present',
   ])
   // 1/2/many joining, in the order given, and never enumerating the Team tools.
   assert.match(leadContract({ tools: ['todo_write'] }), /Your own tools are `todo_write`, plus the Team tools;/)
@@ -615,7 +692,7 @@ check('selectLeadTools drops exit_plan_mode when the scope does not mount it', (
   // catalog keep minus the five Timeline rows (selectLeadTools is pair-agnostic).
   const keep = catalogDefaults().keep.filter(name => !TIMELINE_TOOLS.includes(name))
   assert.deepEqual(selectLeadTools(keep, ['ask_user_question', 'todo_write', 'present']), ['ask_user_question', 'todo_write', 'present'])
-  assert.deepEqual(selectLeadTools(keep, ['ask_user_question', 'todo_write', 'exit_plan_mode', 'present']), keep)
+  assert.deepEqual(selectLeadTools(keep, ['ask_user_question', 'todo_write', 'bash', 'pwsh', 'exit_plan_mode', 'present']), keep)
   assert.deepEqual(selectLeadTools(keep, ['exit_plan_mode']), ['exit_plan_mode'])
   assert.deepEqual(selectLeadTools(keep, ['present']), ['present'])
   assert.deepEqual(selectLeadTools(keep, ['read', 'glob']), [], 'a scope with only the reading tools keeps none of them')
@@ -632,7 +709,7 @@ check('the registered contract follows the resolved policy (delegation opt-in sh
   // the delegation tool stay the generic trailing phrase).
   apply(host, { tools: { list_subagent_models: true } })
   assert.deepEqual(lead.activeAllow(), [
-    'ask_user_question', 'todo_write', 'exit_plan_mode', 'list_subagent_models', 'present',
+    'ask_user_question', 'todo_write', 'bash', 'pwsh', 'exit_plan_mode', 'list_subagent_models', 'present',
     ...GUARD_NAMES,
   ])
   assert.equal(lead.deny('subagent'), undefined, 'the delegation tool defaults on, so it is not denied')
@@ -642,9 +719,10 @@ check('the registered contract follows the resolved policy (delegation opt-in sh
   assert.match(text, /`wait_agent` is refused — do not count on waiting\./)
   assert.equal(text.includes('`subagent`'), false, 'the delegation tool stays a generic trailing phrase')
   assert.match(text, /`list_subagent_models`/)
-  assert.match(text, /cannot run shell commands/, 'the resolved allow list still hides bash/pwsh')
+  assert.match(text, /Shell commands are escalation-only:/, 'the resolved allow list shows bash/pwsh, so the contract states the escalation rule')
+  assert.equal(text.includes('You cannot run shell commands'), false, 'the shell claim must follow the resolved allow list')
   assert.match(text, /you cannot read files, search the workspace, or view images/, 'the resolved allow list hides the reading tools')
-  assert.match(text, /Your own tools are `ask_user_question`, `todo_write`, `exit_plan_mode`, `list_subagent_models`, and `present`, plus the Team tools;/, 'the named list is the resolved keep list')
+  assert.match(text, /Your own tools are `ask_user_question`, `todo_write`, `bash`, `pwsh`, `exit_plan_mode`, `list_subagent_models`, and `present`, plus the Team tools;/, 'the named list is the resolved keep list')
   // `exit_plan_mode` stays in the resolved allow list, but the contract text
   // never mentions it or planning at all.
   assert.equal(lead.activeAllow().includes('exit_plan_mode'), true, 'making a plan stays allowed')
@@ -663,9 +741,9 @@ check('a scope that does not mount exit_plan_mode names only the tools it really
   })
   const { host, warnings } = makeHost({ agents: [lead.agent], presets: presetRegistry, teams: roster })
   apply(host, {})
-  assert.deepEqual(lead.activeAllow(), ['ask_user_question', 'todo_write', 'present', ...GUARD_NAMES], 'the unmounted planner is pruned from the keep list')
+  assert.deepEqual(lead.activeAllow(), ['ask_user_question', 'todo_write', 'bash', 'pwsh', 'present', ...GUARD_NAMES], 'the unmounted planner is pruned from the keep list')
   const text = lead.sections.get('lead-agent-only-leads:contract').text
-  assert.match(text, /Your own tools are `ask_user_question`, `todo_write`, and `present`, plus the Team tools;/, 'the pruned tool is not named')
+  assert.match(text, /Your own tools are `ask_user_question`, `todo_write`, `bash`, `pwsh`, and `present`, plus the Team tools;/, 'the pruned tool is not named')
   assert.equal(text.includes('exit_plan_mode'), false, 'the contract must not offer a tool this scope does not mount')
   assert.match(text, /you cannot read files, search the workspace, or view images/, 'the reading claim is unaffected')
   assert.equal(text.split(RECON_BULLET).length - 1, 1, 'the merged reconnaissance bullet is unaffected')
@@ -823,7 +901,7 @@ check('buildLiveCatalog merges the registry into the static baseline, in catalog
   const bashRow = baseline.find(row => row.name === 'bash')
   assert.equal(bashRow.description, 'Runs shell commands.', 'a mounted row carries the served description')
   assert.equal(bashRow.klass, 'whitelist')
-  assert.equal(bashRow.def, false, 'a catalog row keeps its catalog default, not a registry fact')
+  assert.equal(bashRow.def, true, 'a catalog row keeps its catalog default, not a registry fact')
   assert.equal(bashRow.live, true)
   const absentRow = baseline.find(row => row.name === 'workflow')
   assert.equal(absentRow.description, '', 'an unmounted catalog row carries no description')
@@ -1005,7 +1083,7 @@ check('planning pair resolves: Timeline tools visible, todo_write fallback steps
   }
   assert.equal(names.includes('todo_write'), false, 'todo_write must be dropped while any Timeline tool is visible')
   const text = lead.sections.get('lead-agent-only-leads:contract').text
-  assert.match(text, /Your own tools are `ask_user_question`, `timeline_tree`, `timeline_tasks`, `timeline_pull`, `timeline_read`, `timeline_reply`, `exit_plan_mode`, and `present`, plus the Team tools;/,
+  assert.match(text, /Your own tools are `ask_user_question`, `timeline_tree`, `timeline_tasks`, `timeline_pull`, `timeline_read`, `timeline_reply`, `bash`, `pwsh`, `exit_plan_mode`, and `present`, plus the Team tools;/,
     'the contract names the resolved Timeline planning set, never the dropped fallback')
   assert.equal(text.includes('`todo_write`'), false, 'the dropped fallback must not be offered')
   assert.equal(warnings.length, 0, `no warnings expected, got: ${warnings.join(' | ')}`)
@@ -1023,7 +1101,7 @@ check('planning pair resolves: no Timeline tool visible, todo_write is restored 
     assert.equal(names.includes(tool), false, `${tool} is not mounted and must not appear`)
   }
   const text = lead.sections.get('lead-agent-only-leads:contract').text
-  assert.match(text, /Your own tools are `ask_user_question`, `todo_write`, `exit_plan_mode`, and `present`, plus the Team tools;/,
+  assert.match(text, /Your own tools are `ask_user_question`, `todo_write`, `bash`, `pwsh`, `exit_plan_mode`, and `present`, plus the Team tools;/,
     'the contract names the fallback planner, not the absent Timeline tools')
   assert.equal(text.includes('timeline_tree'), false, 'absent Timeline tools must not be offered')
   assert.equal(warnings.length, 0, `the absent Timeline tools are the fallback trigger, not a misconfiguration: no warning expected, got: ${warnings.join(' | ')}`)
@@ -1092,9 +1170,13 @@ check('Lead of this preset: preset tools hidden, Team tools kept, wait_agent ref
   apply(host, {})
 
   assert.deepEqual(lead.activeAllow(), DEFAULT_ALLOW_NO_TIMELINE, 'the restriction is the configured keep list')
+  assert.equal(lead.preExecute.length, 1, 'the Lead gets one per-Agent shell escalation gate')
   const names = lead.names()
-  for (const hidden of ['bash', 'pwsh', 'write', 'edit', 'read', 'read_image', 'glob', 'grep', 'subagent_fork', 'list_subagent_models', 'workflow']) {
+  for (const hidden of ['write', 'edit', 'read', 'read_image', 'glob', 'grep', 'subagent_fork', 'list_subagent_models', 'workflow']) {
     assert.equal(names.includes(hidden), false, `${hidden} must be hidden from the Lead`)
+  }
+  for (const escalationOnly of ['bash', 'pwsh']) {
+    assert.equal(names.includes(escalationOnly), true, `${escalationOnly} stays visible for escalation requests`)
   }
   for (const kept of DEFAULT_ALLOW_NO_TIMELINE) {
     assert.equal(names.includes(kept), true, `${kept} must stay visible`)
@@ -1116,11 +1198,13 @@ check('Lead of this preset: preset tools hidden, Team tools kept, wait_agent ref
 
   host.emit('agent/created', { agent: lead.agent })
   assert.equal(lead.guards.length, 1, 'reconciling twice registers one guard')
+  assert.equal(lead.preExecute.length, 1, 'reconciling twice registers one shell gate')
   assert.equal(lead.sections.size, 1, 'reconciling twice registers one section')
 
   host.unload()
   assert.equal(lead.activeAllow(), undefined, 'unloading releases the restriction')
   assert.equal(lead.guards.length, 0, 'unloading releases the guard')
+  assert.equal(lead.preExecute.length, 0, 'unloading releases the shell gate')
   assert.equal(lead.sections.size, 0, 'unloading releases the section')
 })
 
@@ -1132,6 +1216,7 @@ check('Teammate inherits the full standard surface, untouched', () => {
   assert.deepEqual(mate.names(), INHERITED_SURFACE)
   assert.deepEqual([...mate.sections.keys()], [])
   assert.equal(mate.guards.length, 0)
+  assert.equal(mate.preExecute.length, 0, 'the shell gate only applies to a constrained Lead')
   assert.equal(mate.deny('subagent'), undefined, 'the guard is per constrained Lead, so a teammate keeps subagent')
   assert.equal(mate.deny('list_subagent_models'), undefined)
   assert.equal(mate.deny('wait_agent'), undefined)
@@ -1154,12 +1239,222 @@ check('A live re-preset applies and lifts the contract', () => {
   agent.agent.ctx.__preset = 'lead-agent-only-leads'
   host.emit('agent-preset/selected', agent.agent.id)
   assert.deepEqual(agent.activeAllow(), DEFAULT_ALLOW_NO_TIMELINE)
+  assert.equal(agent.preExecute.length, 1, 'the shell gate applies with the preset')
 
   agent.agent.ctx.__preset = 'standard'
   host.emit('agent-preset/selected', agent.agent.id)
   assert.equal(agent.activeAllow(), undefined, 'moving away releases the restriction')
   assert.equal(agent.guards.length, 0, 'moving away releases the guard')
+  assert.equal(agent.preExecute.length, 0, 'moving away releases the shell gate')
   assert.equal(agent.sections.size, 0, 'moving away releases the section')
+})
+
+// --- escalation-only shell gate ----------------------------------------------
+
+await checkAsync('Lead escalation-only shell gate: normal calls are denied, wider calls delegate to tool approval', async () => {
+  const policy = makeSandboxPolicy('workspace-write')
+  const lead = makeAgent({ preset: 'lead-agent-only-leads', role: 'lead' })
+  const { host, warnings } = makeHost({
+    agents: [lead.agent], presets: presetRegistry, teams: roster, sandboxPolicy: policy,
+  })
+  apply(host, {})
+  assert.equal(lead.preExecute.length, 1, 'constrain() registers exactly one per-Agent shell gate')
+  // Append a downstream listener after the prepended gate to observe whether an
+  // eligible call reaches the rest of pre-execute (and therefore the tool body
+  // and its own approval path).
+  let downstream = 0
+  lead.preExecute.push((_execution, next) => {
+    downstream += 1
+    return next()
+  })
+  const command = { command: 'echo hi', description: 'Print hi' }
+
+  const normal = await runPreExecute(lead, { name: 'bash', arguments: command })
+  assert.equal(normal.kind, 'deny', 'normal sandboxed bash must be refused')
+  assert.match(normal.reason, /escalation-only/)
+  assert.match(normal.reason, /sandbox_permissions/)
+  assert.match(normal.reason, /justification/)
+  assert.match(normal.reason, /terminal tools/)
+  assert.equal(downstream, 0, 'a denied normal call must not reach later pre-execute listeners or approval')
+
+  const equal = await runPreExecute(lead, {
+    name: 'bash',
+    arguments: { ...command, sandbox_permissions: 'workspace-write', justification: 'equals the current mode' },
+  })
+  assert.equal(equal.kind, 'deny', 'an equal sandbox_permissions must not bypass the gate')
+  assert.match(equal.reason, /not strictly wider/)
+  assert.equal(downstream, 0)
+
+  const weaker = await runPreExecute(lead, {
+    name: 'bash',
+    arguments: { ...command, sandbox_permissions: 'read-only', justification: 'weaker than the current mode' },
+  })
+  assert.equal(weaker.kind, 'deny', 'a weaker sandbox_permissions must not bypass the gate')
+  assert.match(weaker.reason, /not strictly wider/)
+  assert.equal(downstream, 0)
+
+  const missingJustification = await runPreExecute(lead, {
+    name: 'bash', arguments: { ...command, sandbox_permissions: 'danger-full-access' },
+  })
+  assert.equal(missingJustification.kind, 'deny', 'a wider target without justification must be refused')
+  assert.match(missingJustification.reason, /non-empty `justification`/)
+  assert.equal(downstream, 0)
+
+  const blankJustification = await runPreExecute(lead, {
+    name: 'bash',
+    arguments: { ...command, sandbox_permissions: 'danger-full-access', justification: '   ' },
+  })
+  assert.equal(blankJustification.kind, 'deny', 'a blank justification must be refused')
+  assert.match(blankJustification.reason, /non-empty `justification`/)
+  assert.equal(downstream, 0)
+
+  const wider = await runPreExecute(lead, {
+    name: 'bash',
+    arguments: {
+      ...command,
+      sandbox_permissions: 'danger-full-access',
+      justification: 'Write a generated file outside the session workspace.',
+    },
+  })
+  assert.deepEqual(wider, { kind: 'allow' }, 'a strictly wider bash request must reach the tool approval path unchanged')
+  assert.equal(downstream, 1, 'an eligible call must continue through pre-execute so the tool can ask for approval')
+
+  const pwshWider = await runPreExecute(lead, {
+    name: 'pwsh',
+    arguments: {
+      command: 'Write-Output hi',
+      description: 'Print hi',
+      sandbox_permissions: 'danger-full-access',
+      justification: 'Write a generated file outside the session workspace.',
+    },
+  })
+  assert.deepEqual(pwshWider, { kind: 'allow' }, 'pwsh gets the same escalation-only gate as bash')
+  assert.equal(downstream, 2)
+
+  const nonShell = await runPreExecute(lead, { name: 'read', arguments: { path: 'README.md' } })
+  assert.deepEqual(nonShell, { kind: 'allow' }, 'the gate must not affect non-shell tools')
+  assert.equal(downstream, 3)
+
+  // The effective mode is resolved per call. A read-only session may escalate
+  // to workspace-write (strictly wider), and approval remains the tool's job.
+  policy.mode = 'read-only'
+  const fromReadOnly = await runPreExecute(lead, {
+    name: 'bash',
+    arguments: { ...command, sandbox_permissions: 'workspace-write', justification: 'Write inside the session workspace.' },
+  })
+  assert.deepEqual(fromReadOnly, { kind: 'allow' }, 'read-only → workspace-write is a valid wider request')
+  assert.equal(downstream, 4)
+  assert.equal(warnings.length, 0, `no warnings expected, got: ${warnings.join(' | ')}`)
+})
+
+await checkAsync('Lead escalation-only shell gate: fail closed on malformed arguments, unknown modes, and full access', async () => {
+  const policy = makeSandboxPolicy('workspace-write')
+  const lead = makeAgent({ preset: 'lead-agent-only-leads', role: 'lead' })
+  const { host } = makeHost({
+    agents: [lead.agent], presets: presetRegistry, teams: roster, sandboxPolicy: policy,
+  })
+  apply(host, {})
+  const command = { command: 'echo hi', description: 'Print hi' }
+
+  for (const badArgs of [null, 'not-an-object', []]) {
+    const decision = await runPreExecute(lead, { name: 'bash', arguments: badArgs })
+    assert.equal(decision.kind, 'deny', `malformed arguments ${JSON.stringify(badArgs)} must be denied`)
+    assert.match(decision.reason, /arguments could not be determined/)
+  }
+  const unknownTarget = await runPreExecute(lead, {
+    name: 'bash', arguments: { ...command, sandbox_permissions: 'root', justification: 'Unknown target.' },
+  })
+  assert.equal(unknownTarget.kind, 'deny')
+  assert.match(unknownTarget.reason, /target could not be determined/)
+
+  policy.mode = 'danger-full-access'
+  const normalAtFull = await runPreExecute(lead, { name: 'bash', arguments: command })
+  assert.equal(normalAtFull.kind, 'deny', 'a full-access session must deny normal bash')
+  assert.match(normalAtFull.reason, /already at `danger-full-access`/)
+  assert.match(normalAtFull.reason, /no wider sandbox mode/)
+  assert.match(normalAtFull.reason, /terminal tools/)
+  const targetAtFull = await runPreExecute(lead, {
+    name: 'bash',
+    arguments: { ...command, sandbox_permissions: 'danger-full-access', justification: 'Already full access.' },
+  })
+  assert.equal(targetAtFull.kind, 'deny', 'danger-full-access is not wider than itself')
+  assert.match(targetAtFull.reason, /no wider sandbox mode/)
+
+  policy.mode = 'throw'
+  const resolverThrows = await runPreExecute(lead, { name: 'bash', arguments: command })
+  assert.equal(resolverThrows.kind, 'deny', 'a resolver failure must fail closed')
+  assert.match(resolverThrows.reason, /effective sandbox mode could not be determined/)
+  policy.mode = 'root'
+  const unknownMode = await runPreExecute(lead, { name: 'bash', arguments: command })
+  assert.equal(unknownMode.kind, 'deny', 'an unknown effective mode must fail closed')
+  assert.match(unknownMode.reason, /effective sandbox mode could not be determined/)
+
+  // No sandboxPolicy service at all: the gate still registers and fails closed.
+  const noPolicyLead = makeAgent({ preset: 'lead-agent-only-leads', role: 'lead' })
+  const { host: noPolicyHost } = makeHost({
+    agents: [noPolicyLead.agent], presets: presetRegistry, teams: roster,
+  })
+  apply(noPolicyHost, {})
+  const noPolicy = await runPreExecute(noPolicyLead, { name: 'bash', arguments: command })
+  assert.equal(noPolicy.kind, 'deny', 'a missing sandboxPolicy service must fail closed')
+  assert.match(noPolicy.reason, /effective sandbox mode could not be determined/)
+})
+
+await checkAsync('Lead escalation-only shell gate is per-Agent/per-Session and install failure fails closed', async () => {
+  // Per-Session modes: resolving through the Session, not a captured default.
+  const modes = new Map()
+  const policy = {
+    resolve: ({ session }) => ({ mode: modes.get(session) ?? 'workspace-write' }),
+  }
+  const first = makeAgent({ preset: 'lead-agent-only-leads', role: 'lead' })
+  const second = makeAgent({ preset: 'lead-agent-only-leads', role: 'lead' })
+  const mate = makeAgent({
+    preset: 'lead-agent-only-leads', role: 'teammate', header: { parentSession: 'session-0' },
+  })
+  modes.set(first.agent.session, 'read-only')
+  modes.set(second.agent.session, 'danger-full-access')
+  const { host, warnings } = makeHost({
+    agents: [first.agent, second.agent, mate.agent],
+    presets: presetRegistry, teams: roster, sandboxPolicy: policy,
+  })
+  apply(host, {})
+  assert.equal(first.preExecute.length, 1)
+  assert.equal(second.preExecute.length, 1)
+  assert.equal(mate.preExecute.length, 0, 'a teammate gets no shell gate')
+
+  const command = { command: 'echo hi', description: 'Print hi' }
+  const firstWider = await runPreExecute(first, {
+    name: 'bash',
+    arguments: { ...command, sandbox_permissions: 'workspace-write', justification: 'Write in the workspace.' },
+  })
+  assert.deepEqual(firstWider, { kind: 'allow' }, 'the first Lead resolves its read-only Session mode')
+  const secondNormal = await runPreExecute(second, { name: 'bash', arguments: command })
+  assert.equal(secondNormal.kind, 'deny', 'the second Lead resolves its full-access Session mode')
+  assert.match(secondNormal.reason, /already at `danger-full-access`/)
+  const mateNormal = await runPreExecute(mate, { name: 'bash', arguments: command })
+  assert.deepEqual(mateNormal, { kind: 'allow' }, 'the teammate keeps its normal bash surface')
+
+  // Even if the first Lead's gate somehow receives a teammate execution (the
+  // scoped listener should not), the identity check passes it through.
+  const crossed = await runPreExecute(first, { agent: mate.agent, name: 'bash', arguments: command })
+  assert.deepEqual(crossed, { kind: 'allow' }, 'the gate refuses only its own Agent')
+  assert.equal(warnings.length, 0, `no warnings expected, got: ${warnings.join(' | ')}`)
+
+  // Registration failure must not leave default-ON bash/pwsh ungated: the
+  // fallback guard refuses every shell call for that Lead.
+  const broken = makeAgent({ preset: 'lead-agent-only-leads', role: 'lead' })
+  broken.agent.ctx.on = () => { throw new Error('No event API') }
+  const brokenHost = makeHost({
+    agents: [broken.agent], presets: presetRegistry, teams: roster, sandboxPolicy: makeSandboxPolicy('workspace-write'),
+  })
+  apply(brokenHost.host, {})
+  assert.equal(broken.preExecute.length, 0)
+  assert.match(broken.deny('bash'), /escalation-only gate could not be installed/)
+  assert.match(broken.deny('pwsh'), /escalation-only gate could not be installed/)
+  assert.match(brokenHost.warnings.join(' | '), /escalation-only shell gate could not be registered/)
+  const brokenContract = broken.sections.get('lead-agent-only-leads:contract').text
+  assert.match(brokenContract, /You cannot run shell commands/, 'the fallback contract must not promise an unavailable shell path')
+  assert.equal(brokenContract.includes('escalation-only'), false)
 })
 
 check('Without a Team service, only a root Session is a Lead', () => {
@@ -1925,7 +2220,7 @@ const CLIENT_PATH = join(HERE, 'client.js')
 /** Label for the catalog-parity result below. */
 const CATALOG_PARITY_LABEL = `Host and client LEAD_TOOL_CATALOG are deep-equal (${LEAD_TOOL_CATALOG.length} entries, same order)`
 /** Label for the client-side contract-preview parity result below. */
-const CONTRACT_PREVIEW_LABEL = 'the client contract preview mirrors the host builder (5 selection cases)'
+const CONTRACT_PREVIEW_LABEL = 'the client contract preview mirrors the host builder (6 selection cases)'
 /** Label for the client-side live-universe fetch and fallback result below. */
 const CLIENT_LIVE_LABEL = 'the client page merges the live catalog and falls back to the static baseline on failure'
 if (!existsSync(CLIENT_PATH)) {
@@ -1968,6 +2263,7 @@ if (!existsSync(CLIENT_PATH)) {
         { label: 'catalog default', config: {} },
         { label: 'ask_user_question OFF', config: { tools: { ask_user_question: false } } },
         { label: 'bash ON', config: { tools: { bash: true } } },
+        { label: 'bash and pwsh OFF', config: { tools: { bash: false, pwsh: false } } },
         // Keeps `grep` as the ONLY reader, so the readersHidden branch is covered:
         // without this case, dropping a term from that flag's `&&` chain would not
         // change any of the other four texts.
