@@ -146,8 +146,19 @@ flight finishes first.)
 
 The bundle ships a **Lead agent only leads** page on this plugin's own Plugins detail
 page (keyed config cell `dsh-lead-agent-only-leads`), driven by the Host's `configForms` namespace for the
-`lead-agent-only-leads` row. It lists the whole tool universe grouped by mechanism, with a
-per-row description and its default, and writes one dictionary key per toggle:
+`lead-agent-only-leads` row. It lists the whole tool universe grouped by the plugin
+package (or multi-package bundle) that ships each tool in DSH's generated tool catalog, with a per-row
+description, class badge, and default, and writes one dictionary key per toggle.
+DSH's tool registry exposes no registering fiber/plugin for a live tool, so this is a
+*shipped-catalog* grouping: a name the catalog attributes to more than one package
+(`bash`, `pwsh`) or that only the live registry reports is placed in the trailing
+**Other tools** group rather than attributed by guesswork. The terminal bundle's
+`tool-terminal` and `terminal-panel` packages fold into one
+`@deepseek-ai/dsh-experimental-terminal-bundle` group, because the bundle is the
+plugin a reader sees.
+
+The toggles still fall into three mechanisms (the page labels guard rows and
+not-toggleable rows; the group headers are packages):
 
 - **Whitelist** (40) — preset/global-layer tools; ON keeps the tool, OFF hides
   it. Defaults ON: `ask_user_question`, the five Timeline tools
@@ -177,7 +188,9 @@ fetches the running Host's mount set over the plugin's own RPC channel
 (`/lead-agent-only-leads`, endpoint `catalog`, owner-only) and merges it into the static
 baseline — known rows gain their served description, and a tool some other bundle mounts that
 the catalog does not know appears as an extra row, sorted after the baseline, flagged as
-*live-registry row, OFF by default*. Enforcement follows the same rule: an extra row is kept
+*live-registry row, OFF by default*. Extra rows join the group of their shipped package when
+the catalog names one; the rest, and the ambiguous shell names, stay under **Other tools**.
+Enforcement follows the same rule: an extra row is kept
 only when you explicitly turn it ON (and only for Leads constrained afterwards); it is never
 granted implicitly. A failed, refused, or timed-out read falls back to the built-in catalog
 with a one-line notice, and no failure path changes what the Lead actually experiences.

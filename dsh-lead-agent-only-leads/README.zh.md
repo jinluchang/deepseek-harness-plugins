@@ -62,7 +62,9 @@ plugin_manager({ action: "install_bundle", target: "git+https://github.com/jinlu
 
 ## 详情页
 
-该插件包在插件自己的插件详情页上提供一个 **Lead 只负责带领**页面（以包名为键的 `plugins.bundle.config` 单元 `dsh-lead-agent-only-leads`），由 Host 针对 `lead-agent-only-leads` 行的 `configForms` 命名空间驱动。它按机制把整个工具全集分组，每行带说明与默认值，并为每个开关写入一个字典键：
+该插件包在插件自己的插件详情页上提供一个 **Lead 只负责带领**页面（以包名为键的 `plugins.bundle.config` 单元 `dsh-lead-agent-only-leads`），由 Host 针对 `lead-agent-only-leads` 行的 `configForms` 命名空间驱动。它按 DSH 生成的工具目录中随附每个工具的插件包（或包含多个包的工具包）分组，每行带说明、类别徽标与默认值，并为每个开关写入一个字典键。DSH 的工具注册表不会暴露实时工具的注册 fiber/插件，因此这属于*随附目录*分组：目录归属到多个包的名字（`bash`、`pwsh`）或仅由实时注册表报告的名字，会放在末尾的**其他工具**组，而不是靠猜测归属。终端工具包的 `tool-terminal` 与 `terminal-panel` 两个包会合并到同一个 `@deepseek-ai/dsh-experimental-terminal-bundle` 分组，因为读者看到的是这个插件包。
+
+开关仍然分为三类机制（页面会标出 guard 行与不可切换行；分组标题是包名）：
 
 - **Whitelist**（40）——预设/全局层的工具；ON 保留该工具，OFF 隐藏它。默认 ON：`ask_user_question`、五个 Timeline 工具（`timeline_tree`、`timeline_tasks`、`timeline_pull`、`timeline_read`、`timeline_reply`）、`todo_write`、`exit_plan_mode`、`present`；其余每一行——包括四个读取工具（`read`、`read_image`、`glob`、`grep`）——默认 OFF。
 
@@ -70,7 +72,7 @@ plugin_manager({ action: "install_bundle", target: "git+https://github.com/jinlu
 - **Guard**（9）——委派工具与八个 Team 工具。它们始终留在 Lead 的列表中，OFF 时由守卫拒绝而不是隐藏。默认 ON：`subagent` 与七个受控 Team 控件。默认 OFF：`wait_agent`。
 - **No effect**（6）——`/goal`、`/plan`、`/compact`（命令，不是工具）、`plugin_manager`、`plugin_market`（未挂载进此 profile），以及 `structured_output`（只出现在被委派的子进程里）。显示为禁用，并在开关位置显示 *不可切换* 徽标。这些行不再渲染 `default on/off` 行：该标签是无效的，因为插件完全忽略 `none` 条目，所以只有可切换的行才显示默认值。
 
-该页面同时反映**实时**工具全集，而不只是内置目录：挂载时它会通过插件自己的 RPC 通道（`/lead-agent-only-leads`，endpoint `catalog`，仅限 owner）拉取运行中 Host 的挂载集，并合并进静态基线——已知行获得其实时说明，而其他插件包挂载的、目录中不存在的工具会作为额外行出现在基线之后（按名排序），并标注*实时注册表行，默认关闭*。执行侧遵循同一规则：额外行只有在你显式打开时才会被保留（且只对此后建立的 Lead 生效），永远不会被隐式授予。读取失败、被拒绝或超时都会回退到内置目录并显示一行提示；任何失败路径都不会改变 Lead 实际经历的工具面。`buildLiveCatalog()` 绝不把注册表的运行时字段（`execute`/`output`）送过网络，注册表读不到时以 `live: false` 降级而不是报错。
+该页面同时反映**实时**工具全集，而不只是内置目录：挂载时它会通过插件自己的 RPC 通道（`/lead-agent-only-leads`，endpoint `catalog`，仅限 owner）拉取运行中 Host 的挂载集，并合并进静态基线——已知行获得其实时说明，而其他插件包挂载的、目录中不存在的工具会作为额外行出现在基线之后（按名排序），并标注*实时注册表行，默认关闭*。当目录能指出唯一的随附包时，额外行会归入该包的分组；其余行以及归属有歧义的 shell 工具名保留在**其他工具**组。执行侧遵循同一规则：额外行只有在你显式打开时才会被保留（且只对此后建立的 Lead 生效），永远不会被隐式授予。读取失败、被拒绝或超时都会回退到内置目录并显示一行提示；任何失败路径都不会改变 Lead 实际经历的工具面。`buildLiveCatalog()` 绝不把注册表的运行时字段（`execute`/`output`）送过网络，注册表读不到时以 `live: false` 降级而不是报错。
 
 该页面**以当前选择所生成的 Lead 约定提示词开头**，作为引用块显示在分组之上：它就是 `constrain()` 交给 Lead 系统提示词的文本，因此可以把该页面读作「这就是将要告诉 Lead 的内容」。`client.js` 镜像了宿主端的 `leadContract()` 以及同一套保留/拒绝解析（catalog 开关，或按整体生效的旧版 `leadTools`/`denyTools` 数组——当开关不再驱动策略时，引用也随之遵循该覆盖），`verify.mjs` 则对两个构建器逐字节比较：catalog 默认值、关闭 `ask_user_question` 的选择、开启 `bash` 的选择、仅 `grep` 的选择（它钉住 `readersHidden` 分支），以及一次旧版覆盖。诚实的限制：客户端只根据本页 catalog 加开关推导三项能力论断与具名工具列表，无法读取宿主实时的 `reachable` 作用域，因此 profile 未挂载的工具仍会出现在预览里，而实时提示词会把它丢掉。引用随每次开关注更新，因为它由各行所渲染的同一份实时快照计算得出。
 

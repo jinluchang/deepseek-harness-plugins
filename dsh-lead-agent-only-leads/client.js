@@ -121,8 +121,79 @@ window.__ModuleLoader__.load({
       structured_output: 'child',
     };
 
-    /** Group order and headings. */
-    const GROUPS = ['whitelist', 'guard', 'none'];
+    /**
+     * Shipped-catalog provider attribution, used only for display grouping.
+     *
+     * DSH's tool registry exposes no registering fiber, plugin, or package: a
+     * `ToolDefinition` carries schema and runtime fields only, and `tools/change`
+     * has no payload. This table is therefore a *shipped-catalog association*,
+     * not live ownership. It mirrors the Tool Package Map in DSH's generated
+     * `docs/tool-catalog.md` for names that catalog attributes to one package,
+     * plus the Timeline bundle and the first-party command definitions. Names
+     * the catalog attributes to more than one package (`bash`, `pwsh`) or that
+     * it does not name are deliberately absent: the page renders those under
+     * the localized fallback group rather than guessing a provider.
+     */
+    const TOOL_PROVIDERS = Object.freeze({
+      '@deepseek-ai/dsh-im': ['im_history', 'im_members', 'im_read', 'im_read_file', 'im_read_image', 'im_reply', 'im_send', 'im_send_file'],
+      '@deepseek-ai/dsh-tool-session-control': ['session_send_message'],
+      '@deepseek-ai/dsh-plugin-manager': ['plugin_manager'],
+      '@deepseek-ai/dsh-plugin-market': ['plugin_market'],
+      '@deepseek-ai/dsh-mcp-resources': ['list_mcp_resource_templates', 'list_mcp_resources', 'read_mcp_resource'],
+      '@deepseek-ai/dsh-experimental-browser-use-stagehand-native': ['stagehand_act', 'stagehand_extract', 'stagehand_navigate', 'stagehand_observe', 'stagehand_screenshot', 'stagehand_tabs'],
+      '@deepseek-ai/dsh-tool-ask-user': ['ask_user_question'],
+      '@deepseek-ai/dsh-tool-registry-ptc': ['run_code'],
+      '@deepseek-ai/dsh-plan-mode': ['exit_plan_mode', '/plan'],
+      '@deepseek-ai/dsh-tool-document': ['document_convert', 'document_recalculate', 'document_render'],
+      '@deepseek-ai/dsh-tool-present': ['present'],
+      '@deepseek-ai/dsh-tool-cordis': ['cordis_inspect'],
+      '@deepseek-ai/dsh-tool-str-replace-editor': ['str_replace_editor'],
+      '@deepseek-ai/dsh-tool-fs': ['apply_patch', 'edit', 'read', 'read_image', 'write'],
+      '@deepseek-ai/dsh-tool-fs-search': ['glob', 'grep'],
+      '@deepseek-ai/dsh-tool-exec-host': ['change_host', 'list_host'],
+      '@deepseek-ai/dsh-tool-terminal': ['terminal_close', 'terminal_list', 'terminal_open', 'terminal_read', 'terminal_send', 'terminal_signal'],
+      '@deepseek-ai/dsh-terminal-panel': ['user_terminal_list', 'user_terminal_read'],
+      '@deepseek-ai/dsh-tool-goal': ['create_goal', 'get_goal', 'update_goal'],
+      '@deepseek-ai/dsh-tool-schedule': ['schedule_create', 'schedule_edit', 'schedule_list', 'schedule_view'],
+      '@deepseek-ai/dsh-tool-lsp': ['lsp'],
+      '@deepseek-ai/dsh-tool-ralph': ['ralph'],
+      '@deepseek-ai/dsh-tool-skill': ['skill'],
+      '@deepseek-ai/dsh-tool-session-list': ['list_session', 'list_workspace'],
+      '@deepseek-ai/dsh-tool-session-query': ['session_event_read', 'session_event_search', 'session_event_trace', 'session_search', 'session_trace'],
+      '@deepseek-ai/dsh-experimental-tool-subagent-oar': ['subagent_oar'],
+      '@deepseek-ai/dsh-tool-subagent': ['list_subagent_models', 'subagent', 'subagent_fork'],
+      '@deepseek-ai/dsh-tool-subagent-control': ['interrupt_agent', 'list_agents', 'send_message', 'wait_agent'],
+      '@deepseek-ai/dsh-tool-jobs': ['job_kill', 'job_list', 'job_output'],
+      '@deepseek-ai/dsh-tool-agent-team': ['team_task_create', 'team_task_get', 'team_task_list', 'team_task_update'],
+      '@deepseek-ai/dsh-tool-todo': ['todo_write'],
+      '@deepseek-ai/dsh-experimental-tool-worktree': ['enter_worktree', 'exit_worktree'],
+      '@deepseek-ai/dsh-tool-workflow': ['workflow'],
+      '@deepseek-ai/dsh-tool-workspace-dependencies': ['load_workspace_dependencies'],
+      '@deepseek-ai/dsh-tool-web': ['web_fetch', 'web_search'],
+      '@deepseek-ai/dsh-timeline': ['timeline_tree', 'timeline_tasks', 'timeline_pull', 'timeline_read', 'timeline_reply'],
+      '@deepseek-ai/dsh-command-goal': ['/goal'],
+      '@deepseek-ai/dsh-command-compact': ['/compact'],
+    });
+
+    /**
+     * Bundles that ship more than one tool package under one plugin row. The
+     * terminal bundle is the case a reader sees as one plugin: its persistent
+     * terminal tools and the user-facing terminal-panel reads are separate
+     * packages, so fold both into the bundle's group title.
+     */
+    const PROVIDER_GROUP_ALIASES = Object.freeze({
+      '@deepseek-ai/dsh-tool-terminal': '@deepseek-ai/dsh-experimental-terminal-bundle',
+      '@deepseek-ai/dsh-terminal-panel': '@deepseek-ai/dsh-experimental-terminal-bundle',
+    });
+
+    /** Reverse lookup: displayed tool name -> shipped package/group title. */
+    const TOOL_PROVIDER_BY_NAME = new Map();
+    for (const [provider, names] of Object.entries(TOOL_PROVIDERS)) {
+      const group = PROVIDER_GROUP_ALIASES[provider] ?? provider;
+      for (const toolName of names) {
+        if (!TOOL_PROVIDER_BY_NAME.has(toolName)) TOOL_PROVIDER_BY_NAME.set(toolName, group);
+      }
+    }
 
     /**
      * The logical RPC channel and endpoint the page reads the LIVE tool
@@ -147,14 +218,13 @@ window.__ModuleLoader__.load({
       'loading': 'Loading settings…',
       'error': 'The change was not saved. Try again.',
       'notToggleable': 'Not toggleable',
+      'badge.guard': 'Guard',
       'default.on': 'Default: on',
       'default.off': 'Default: off',
-      'group.whitelist': 'Kept from the preset',
-      'group.whitelist.note': 'The keep list is an allow list: a tool that is not on is hidden from the Lead entirely.',
-      'group.guard': 'Team tools and delegation',
-      'group.guard.note': 'These tools stay on the Lead\'s list: turning one off refuses it with a guard instead of hiding it, so the Lead can still see why the call failed.',
-      'group.none': 'Outside this page',
-      'group.none.note': 'Listed so the page is honest about what it cannot change.',
+      'behaviorNote': 'Allow-list rows are hidden when off; guard rows stay listed and refuse calls when off; rows marked Not toggleable are outside this page.',
+      'providerNote': 'Groups name the package that ships the tool in DSH\'s generated tool catalog. DSH does not expose which plugin registered a live tool, so names the catalog attributes to no unique package are kept under Other instead of being guessed.',
+      'provider.other': 'Other tools',
+      'provider.other.note': 'These names have no unique shipped package in the catalog (or are reported only by the live registry). DSH does not expose the registering plugin, so this page does not guess one.',
       'none.command': 'A user command, not a tool — this page cannot change it, and the user can still type it.',
       'none.unmounted': 'Not mounted in this profile (its row is disabled), so there is nothing to toggle.',
       'none.child': 'Only exists inside a delegated child that asked for structured output; a Lead never has it.',
@@ -228,14 +298,13 @@ window.__ModuleLoader__.load({
       'loading': '正在加载设置…',
       'error': '保存失败，请重试。',
       'notToggleable': '不可切换',
+      'badge.guard': 'Guard',
       'default.on': '默认：开启',
       'default.off': '默认：关闭',
-      'group.whitelist': '从预设保留的工具',
-      'group.whitelist.note': '保留列表是白名单：未开启的工具会完全对 Lead 隐藏。',
-      'group.guard': 'Team 工具与委派',
-      'group.guard.note': '这些工具始终保留在 Lead 的列表中：关闭时会由 guard 拒绝调用而不是隐藏，因此 Lead 仍能看到调用被拒的原因。',
-      'group.none': '本页无法控制',
-      'group.none.note': '列出这些项目，是为了如实说明本页无法改变的内容。',
+      'behaviorNote': '白名单行关闭后会被隐藏；guard 行始终保留在列表中，关闭后拒绝调用；标为「不可切换」的行不属于本页可控制范围。',
+      'providerNote': '分组名称是 DSH 生成的工具目录中随附该工具的包名。DSH 不会暴露实时工具由哪个插件注册，因此目录未归属到唯一包名的工具会归入「其他工具」，而不是猜测提供者。',
+      'provider.other': '其他工具',
+      'provider.other.note': '这些名称在目录中没有唯一的随附包（或只由实时注册表报告）。DSH 不暴露注册它们的插件，因此本页不作猜测。',
       'none.command': '这是用户命令而非工具，本页无法改变；用户仍然可以输入它。',
       'none.unmounted': '该 Profile 未挂载它（对应行已禁用），因此没有可切换的内容。',
       'none.child': '只存在于请求结构化输出的被委派子代理中，Lead 永远不会拥有它。',
@@ -312,13 +381,14 @@ window.__ModuleLoader__.load({
       '.dll-row { box-sizing: border-box; display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 60px; padding: 14px 0; border-bottom: 0.5px solid var(--dsw-alias-border-l2); }',
       '.dll-row:last-child { border-bottom: none; }',
       '.dll-row-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }',
-      '.dll-row-name { color: var(--dsw-alias-label-primary); font-family: var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 13px; line-height: 20px; font-weight: 500; }',
+      '.dll-row-name { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--dsw-alias-label-primary); font-family: var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 13px; line-height: 20px; font-weight: 500; }',
       '.dll-row-name[data-nondefault="true"] { font-weight: 600; }',
       '.dll-row-desc { margin: 0; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; }',
       '.dll-row-default { margin: 0; color: var(--dsw-alias-label-tertiary); font-size: 12px; line-height: 18px; }',
       '.dll-row-none { margin: 0; color: var(--dsw-alias-label-tertiary); font-size: 12px; line-height: 18px; }',
       '.dll-row-action { flex: none; display: flex; align-items: center; gap: 8px; }',
       '.dll-badge { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border: 0.5px solid var(--dsw-alias-border-l3); border-radius: var(--dsw-radius-sm); color: var(--dsw-alias-label-tertiary); font-size: 11px; line-height: 16px; }',
+      '.dll-kind { flex: none; font-family: var(--dsw-font-family, inherit); font-weight: 400; }',
       '.dll-switch { position: relative; display: inline-flex; flex: none; width: 36px; height: 20px; cursor: pointer; }',
       '.dll-switch input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }',
       '.dll-switch input:disabled { cursor: not-allowed; }',
@@ -354,6 +424,33 @@ window.__ModuleLoader__.load({
         def: entry.def,
         live: false,
       }));
+    }
+
+    /**
+     * Group display rows by their shipped-catalog provider. Known providers
+     * keep the order in which their first row appears; the fallback group (keys
+     * with no unambiguous shipped package) is appended last so unrecognized
+     * live rows do not split the known sections. Rows inside a group keep
+     * their incoming order (catalog order, then live extras sorted).
+     * @param rows - display rows from `staticRows()` or `mergeLiveRows()`.
+     * @returns {Array<{ provider: string | null, rows: Array<object> }>} sections.
+     */
+    function groupRows(rows) {
+      const groups = new Map();
+      const unassigned = [];
+      for (const row of rows) {
+        const provider = TOOL_PROVIDER_BY_NAME.get(row.name);
+        if (provider === undefined) {
+          unassigned.push(row);
+          continue;
+        }
+        const existing = groups.get(provider);
+        if (existing === undefined) groups.set(provider, [row]);
+        else existing.push(row);
+      }
+      const grouped = [...groups].map(([provider, group]) => ({ provider, rows: group }));
+      if (unassigned.length > 0) grouped.push({ provider: null, rows: unassigned });
+      return grouped;
     }
 
     /**
@@ -682,7 +779,10 @@ Hand every part of the job out, and answer the user as soon as it is out.
           h('div', {
             className: 'dll-row-name',
             'data-nondefault': nonDefault ? 'true' : undefined,
-          }, entry.name),
+          }, entry.name,
+          entry.klass === 'guard'
+            ? h('span', { className: 'dll-badge dll-kind' }, t('badge.guard'))
+            : null),
           h('p', { className: 'dll-row-desc' }, description === undefined ? t(descKey(entry.name)) : description),
           entry.klass === 'none'
             ? null
@@ -714,8 +814,8 @@ Hand every part of the job out, and answer the user as soon as it is out.
 
     /**
      * The "Lead agent only leads" page on this plugin's own Plugins detail page:
-     * every catalog tool grouped by class, each row with its description, its
-     * default, and its toggle. On mount it fetches the LIVE tool universe from
+     * every catalog tool grouped by its shipped-catalog provider package, each
+     * row with its description, its default, and its toggle. On mount it fetches the LIVE tool universe from
      * the Host's settings RPC channel and merges it into the static baseline
      * (extra names appended, OFF by default); a failed or timed-out read falls
      * back to the static baseline and says so. The fetch runs once per page
@@ -790,13 +890,15 @@ Hand every part of the job out, and answer the user as soon as it is out.
           h('p', { className: 'dll-quote-note' }, t('contract.note')),
         ),
         h('p', { className: 'dll-note' }, t('applyNote')),
+        h('p', { className: 'dll-note' }, t('behaviorNote')),
+        h('p', { className: 'dll-note' }, t('providerNote')),
         overridden ? h('div', { className: 'dll-notice', role: 'status' }, t('overridden')) : null,
         catalog !== null && !usingLive ? h('p', { className: 'dll-note', role: 'status' }, t('mirrorUnavailable')) : null,
         failed ? h('p', { className: 'dll-alert', role: 'alert' }, t('error')) : null,
-        ...GROUPS.map(group => h('section', { className: 'dll-group', key: group },
-          h('h4', { className: 'dll-group-title' }, t(`group.${group}`)),
-          h('p', { className: 'dll-group-note' }, t(`group.${group}.note`)),
-          ...rows.filter(entry => entry.klass === group).map(entry => {
+        ...groupRows(rows).map(group => h('section', { className: 'dll-group', key: group.provider ?? 'other' },
+          h('h4', { className: 'dll-group-title' }, group.provider ?? t('provider.other')),
+          group.provider === null ? h('p', { className: 'dll-group-note' }, t('provider.other.note')) : null,
+          ...group.rows.map(entry => {
             // The effective on/off the switch shows: an unset name falls back to
             // the catalog default. The label is bold exactly when that differs.
             const enabled = tools[entry.name] === undefined || tools[entry.name] === null
@@ -848,6 +950,9 @@ Hand every part of the job out, and answer the user as soon as it is out.
       staticRows,
       mergeLiveRows,
       fetchLiveRows,
+      /** Shipped-catalog provider grouping; verify.mjs exercises both branches. */
+      groupRows,
+      TOOL_PROVIDERS,
       /**
        * Register the dictionaries, follow the Host namespace, and mount the page.
        * @param ctx - client root context.

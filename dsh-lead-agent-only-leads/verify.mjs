@@ -1811,6 +1811,38 @@ if (!existsSync(CLIENT_PATH)) {
       const good = await face.fetchLiveRows({ get: () => ({ rpc: { call: async () => ({ ok: true, value: served }) } }) })
       assert.equal(good.ok, true, 'a served call resolves to the merged rows')
       assert.deepEqual(good.rows, merged.rows)
+      // Display grouping: known names group by their shipped-catalog package;
+      // names the catalog does not attribute to one package (including the
+      // ambiguous `bash`/`pwsh`, shipped by two packages each) land in the
+      // trailing fallback group instead of being guessed.
+      assert.equal(typeof face.groupRows, 'function', 'the face must expose groupRows')
+      assert.notEqual(face.TOOL_PROVIDERS, undefined, 'the face must expose the shipped-catalog provider table')
+      assert.deepEqual(face.TOOL_PROVIDERS['@deepseek-ai/dsh-tool-terminal'],
+        ['terminal_close', 'terminal_list', 'terminal_open', 'terminal_read', 'terminal_send', 'terminal_signal'])
+      const groupedServed = buildLiveCatalog({ readAll: () => [
+        { name: 'terminal_open', description: 'Terminal.', klass: 'whitelist', def: false, live: true },
+        { name: 'terminal_list', description: 'Terminal.', klass: 'whitelist', def: false, live: true },
+        { name: 'user_terminal_list', description: 'Terminal panel.', klass: 'whitelist', def: false, live: true },
+        { name: 'brand_new_tool', description: 'Future bundle tool.', klass: 'whitelist', def: false, live: true },
+      ] })
+      const groupedRows = face.mergeLiveRows(groupedServed).rows
+      const groups = face.groupRows(groupedRows)
+      assert.deepEqual(groups.flatMap(group => group.rows.map(row => row.name)).sort(),
+        groupedRows.map(row => row.name).sort(), 'grouping must preserve every row exactly once')
+      const terminalGroup = groups.find(group => group.provider === '@deepseek-ai/dsh-experimental-terminal-bundle')
+      assert.notEqual(terminalGroup, undefined, 'terminal_* rows must group under their shipped package')
+      assert.deepEqual(terminalGroup.rows.map(row => row.name), ['terminal_list', 'terminal_open', 'user_terminal_list'],
+        'both terminal tool packages fold into the bundle group, in incoming order')
+      const fallback = groups.at(-1)
+      assert.equal(fallback.provider, null, 'the fallback group must be appended last')
+      assert.ok(fallback.rows.some(row => row.name === 'brand_new_tool'), 'an unknown live row lands in the fallback group')
+      assert.ok(fallback.rows.some(row => row.name === 'bash') && fallback.rows.some(row => row.name === 'pwsh'),
+        'a name with two shipped providers falls back rather than guessing one')
+      // The static baseline groups identically, preserving every catalog row.
+      const staticGroups = face.groupRows(face.staticRows())
+      assert.deepEqual(staticGroups.flatMap(group => group.rows.map(row => row.name)).sort(),
+        LEAD_TOOL_CATALOG.map(entry => entry.name).sort(), 'grouping must preserve the static catalog exactly once')
+      assert.equal(staticGroups.at(-1).provider, null, 'the static fallback group is appended last')
       results.push({ label: CLIENT_LIVE_LABEL, ok: true })
     } catch (error) {
       results.push({ label: CLIENT_LIVE_LABEL, ok: false, error: error instanceof Error ? error.message : String(error) })

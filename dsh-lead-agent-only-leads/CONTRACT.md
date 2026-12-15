@@ -275,6 +275,23 @@ payload, a refused or timed-out call, or a missing connection/webServer falls ba
 static baseline with a one-line notice; the enforcement below is independent of
 the page, so a failed read changes nothing the Lead experiences.
 
+Display grouping. The page renders **package sections**, not class sections.
+`client.js` carries `TOOL_PROVIDERS`, generated from the Tool Package Map in
+DSH's generated `docs/tool-catalog.md` for names that catalog attributes to one
+package, plus the Timeline bundle and the first-party command definitions. DSH's
+tool registry exposes no registering fiber/plugin/package for a live tool (a
+`ToolDefinition` carries schema and runtime fields only, and `tools/change` has
+no payload), so this table is a *shipped-catalog* association, not live
+ownership. Names the catalog attributes to more than one package (`bash`,
+`pwsh`) or does not name are rendered under the trailing localized **Other
+tools** group instead of being guessed. `PROVIDER_GROUP_ALIASES` folds the
+terminal bundle's `tool-terminal` and `terminal-panel` packages into the one
+`@deepseek-ai/dsh-experimental-terminal-bundle` group a reader sees as the
+plugin. Rows keep their `klass`, which still drives the toggle; guard rows
+carry a badge, not-toggleable rows keep their
+action badge, and a page note explains the three behaviors. Grouping changes
+neither the merge order nor the enforcement rule.
+
 Enforcement follows the same rule: a **catalog-external** tool the scope really
 mounts, with an explicit `tools[name] = true` toggle, is kept (it trails the
 catalog-ordered keep list, sorted) instead of being dropped as unknown. An
@@ -297,7 +314,7 @@ what selects the catalog, which is why both keys are declared volatile and
 **without** a schema default.
 
 Prompt preview. The page leads with the contract text the current selection
-produces, quoted above the toggle groups. `client.js` carries a hand-kept mirror
+produces, quoted above the package groups. `client.js` carries a hand-kept mirror
 of `leadContract()` plus a mirror of the keep/deny resolution (catalog toggles, or
 a legacy `leadTools`/`denyTools` array wholesale — the quote follows the override,
 since the toggles do not drive policy then), and `verify.mjs` asserts the two
