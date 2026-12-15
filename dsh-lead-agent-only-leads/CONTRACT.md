@@ -31,16 +31,23 @@ shipped `standard` preset's.
   to that preset, and `tools.restrict()` filters exactly what a scope inherits.
   A restriction on the Lead's own scope therefore hides preset tools from the
   Lead and from nobody else.
-- A scope's **own** layer is exempt from its own restriction, but in the current
-  Host the Team tools and the delegation tool are NOT registered there: the base
-  bundle mounts `tool-agent-team` and `tool-subagent-control` in the Host
-  composition, so their tools are ordinary global rows a restriction reaches.
-  Handing work out is the Lead's whole job, so `constrain()` always names every
-  class-`guard` row this scope mounts in the allow list. Each stays on the Lead's
-  list, and a row whose toggle is OFF is refused at execution by the guard
-  instead of disappearing (`wait_agent` by default; `subagent` defaults ON,
-  because `spawn_teammate` no longer exists and `subagent` is how a teammate is
-  started).
+- A scope's **own** layer is exempt from its own restriction, but the delegation
+  and messaging tools (`subagent`, `send_message`, `list_agents`, `wait_agent`)
+  are NOT registered there: the base bundle mounts `tool-subagent-control` and
+  `tool-subagent` in the Host composition, so they are ordinary global rows a
+  restriction reaches. The four `team_task_*` tools are inherited too, from the
+  `AgentToolRegistry` that `tool-agent-team` includes globally, but that provider
+  offers them to an Agent only while its root Session has Team mode on.
+  `exit_plan_mode` is likewise offered per Agent by plan mode only while plan mode
+  is selected. DSH permits `tools.restrict({ allow })` to name an included
+  registry's unscoped entries **before** an Agent sees them, so `constrain()`
+  names all nine class-`guard` rows — and the catalog keep names, including
+  `exit_plan_mode` — in the allow list even when they are not visible yet.
+  `restrictPruning()` drops names the composition cannot offer. Each guard row
+  then appears as soon as its provider offers it, and one whose toggle is OFF is
+  refused at execution by the guard instead of disappearing (`wait_agent` by
+  default; `subagent` defaults ON, because `spawn_teammate` no longer exists and
+  `subagent` is how a teammate is started).
 - `subagent_fork` and `list_subagent_models` are ordinary `whitelist` rows: OFF
   (the default) hides them, ON keeps them.
 - A guard can only deny. Nothing after this plugin can turn the Lead's refusal
@@ -185,9 +192,10 @@ Session has Team mode on, and the base bundle mounts `agent-team` with
 `constrain()` enables the mode for the Lead's root Session
 (`agentTeams.setEnabled(agent, true)`) — best effort: a missing service, an
 unreadable mode, or a refused write logs one warning and leaves the Lead
-delegating without the board. A mode switched off mid-session stays off until the
-plugin constrains that Agent again (creation re-reconcile, preset switch, or
-restart).
+delegating without the board. The allow list already names all four task tools,
+so when `tool-agent-team` observes the mode change and offers them, the Lead sees
+them without being re-constrained. A mode switched off mid-session removes the
+tools; switching it back on restores them for the same reason.
 
 That one-name list is the catalog default, not a fixed law: a profile `tools`
 override can empty it. The Lead's prompt
@@ -302,9 +310,12 @@ Two honest limits. First, the merge runs only when the page mounts and only the
 RPC answers: tools mounted later than that are invisible until a re-mount or a
 Host restart, and a Lead constrained before a toggle edit keeps its old surface
 (the usual volatile-config timing). Second, `constrain()` reads the scope once at
-Agent creation, so a tool a bundle mounts **after** a given Lead was created is
-not in that Lead's scope to begin with; the toggle only reaches Leads constrained
-afterwards.
+Agent creation, but it names the catalog keep and guard rows in advance. Tools
+from an already-included AgentToolRegistry that appear only after their feature
+turns on (the Team tools, `exit_plan_mode`) therefore remain usable. A tool name
+from a bundle mounted **after** a given Lead was created, or a catalog-external
+tool that was not configured, is not in that Lead's allow list; a toggle edit
+only reaches Leads constrained afterwards.
 
 Precedence. An explicitly configured legacy `leadTools`/`denyTools` array wins
 **wholesale** for its own list, and the catalog is not consulted for that list —
@@ -342,6 +353,13 @@ Fail-open fix. An outcome that resolves to no keepable name still calls
 `restrict({ allow: [] })` — hiding the whole inherited surface — instead of
 leaving the Lead holding every tool. The **origin** of the keep list decides what
 a zero result means:
+
+The exact allow list is applied even when it happens to name every currently
+visible tool. Skipping the restriction in that case would leave the Lead open to
+an unlisted tool a provider offers later. Conversely, an allow name the registry
+does not know is pruned rather than making the restriction fail, so
+`team_task_*` and `exit_plan_mode` are admitted in advance when their included
+registries can offer them, and dropped when their feature is not mounted.
 
 - an empty keep list — an explicit empty `leadTools` — restricts to nothing;
 - every `whitelist` toggle off keeps exactly the class-`guard` rows (the

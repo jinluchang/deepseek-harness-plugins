@@ -21,13 +21,19 @@ every tool it needs to start a teammate, steer it, present the result, and answe
 | `subagent_fork`, `list_subagent_models` | yes | **hidden** by default |
 | Teammates | standard | **standard** |
 
-In the current DSH the Team tools and the delegation tool are ordinary **global**
-tools: the base bundle mounts `tool-agent-team` and `tool-subagent-control` in the
-Host composition, and a teammate is started with `subagent` — `spawn_teammate` no
-longer exists. `tools.restrict()` reaches every one of them, so a plain keep list
-would hide the Lead's whole coordination surface. The catalog therefore treats
-them as `guard` rows: `constrain()` always names every guard row this scope
-mounts in the allow list, so each stays on the Lead's list, and a row that is OFF
+In the current DSH the delegation and messaging tools (`subagent`, `send_message`,
+`list_agents`, `wait_agent`) are ordinary **global** tools: the base bundle mounts
+`tool-subagent-control` and `tool-subagent` in the Host composition, and a
+teammate is started with `subagent` — `spawn_teammate` no longer exists. The four
+`team_task_*` tools are inherited too, but `tool-agent-team` registers them in an
+`AgentToolRegistry` and offers them to an Agent only while its root Session has
+Team mode on; `exit_plan_mode` is offered by plan mode only while plan mode is
+selected. DSH permits an allow list to name an included registry's unscoped
+entries **in advance**, before the Agent sees them, so the catalog treats every
+coordination tool as a `guard` row. `constrain()` names all nine guard rows — and
+the catalog keep names, including `exit_plan_mode` — in the allow list even when
+they are not visible yet. The Team tools become visible as soon as Team mode
+turns on, and `exit_plan_mode` appears when plan mode starts. A row that is OFF
 is **refused at execution** by the guard instead of disappearing. `wait_agent` is
 an OFF-by-default guard row, so it stays listed and its refusal names the
 replacement (`send_message` / ending the turn); `subagent` is an ON-by-default
@@ -96,8 +102,9 @@ Start a new session and choose the `Lead agent only leads` preset (the composer'
 seat lists it as *Lead agent only leads*). The shared task board exists only while the root
 Session has Team mode on, so the plugin turns it on when it constrains a Lead — the same
 selection as **Use Agent Teams** in the model and reasoning menu. Switch it off mid-session
-and that Lead keeps the board off until the plugin constrains it again (a new session, or a
-re-preset). The delegation, messaging, and `list_agents` controls work either way. The Lead
+and the Team tools disappear from the Lead and its tree; switch it back on and they return
+without another constrain, because the Lead's allow list already names them. The delegation,
+messaging, and `list_agents` controls work either way. The Lead
 will delegate: give it a task, and it briefs a teammate and comes straight back to
 you. Teammate reports arrive as new turns, so you can keep talking while work is in
 flight.
@@ -160,8 +167,8 @@ plugin a reader sees.
 The toggles still fall into three mechanisms (the page labels guard rows and
 not-toggleable rows; the group headers are packages):
 
-- **Whitelist** (40) — preset/global-layer tools; ON keeps the tool, OFF hides
-  it. Defaults ON: `ask_user_question`, the five Timeline tools
+- **Whitelist** (40) — preset-, global-, or dynamically offered tools; ON keeps
+  the tool, OFF hides it. Defaults ON: `ask_user_question`, the five Timeline tools
   (`timeline_tree`, `timeline_tasks`, `timeline_pull`, `timeline_read`,
   `timeline_reply`), `todo_write`, `exit_plan_mode`, `present`; every other row
   — the four reading tools (`read`, `read_image`, `glob`, `grep`) included —
@@ -172,10 +179,10 @@ not-toggleable rows; the group headers are packages):
   Timeline tools are the planning tools and `todo_write` steps aside; with the
   bundle off, `todo_write` is restored so the Lead never loses a planning tool.
   An explicit toggle wins either way.
-- **Guard** (9) — the delegation tool and the eight Team tools. They stay on the
-  Lead's list, and OFF refuses them through the guard instead of hiding them.
-  Defaults ON: `subagent` and the seven steered Team controls. Defaults OFF:
-  `wait_agent`.
+- **Guard** (9) — the delegation tool and the eight Team tools. They are named
+  in the Lead's allow list even while a Team row is not yet offered; OFF refuses
+  them through the guard instead of hiding them. Defaults ON: `subagent` and
+  the seven steered Team controls. Defaults OFF: `wait_agent`.
 - **No effect** (6) — `/goal`, `/plan`, `/compact` (commands, not tools),
   `plugin_manager`, `plugin_market` (not mounted in this profile), and
   `structured_output` (only appears inside a delegated child). Shown disabled,
@@ -287,7 +294,8 @@ reconnaissance bullet asserted byte for byte, the resolved-tool-list sentence an
 shell/writer/reading claims, and the text the plugin
 actually registers under a delegation opt-in override shape), the plugin's
 behaviour against a model of the inherited surface (the preset rows plus the base
-bundle's global Team rows, including a scope that does not mount `exit_plan_mode`), the
+bundle's inherited Team rows, tools that their provider offers only after Team or
+plan mode turns on, and a scope that does not mount `exit_plan_mode`), the
 toggle→keep/deny mapping including the all-off and unknown-names cases, the
 classification contract (the creation header never decides, the Session
 projection does, a registry that activates after apply re-reconciles and releases

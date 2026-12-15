@@ -17,13 +17,17 @@
  *   scheduling; it keeps `exit_plan_mode` as an enabled tool, though this
  *   contract does not mention or encourage making a plan. Teammates keep all of
  *   it.
- * - The Agent's OWN layer is exempt from restrictions, but the current Host
- *   registers the Team tools and the delegation tool (`subagent`) as ordinary
- *   GLOBAL tools, not in the Agent's own layer. Handing work out is the Lead's
- *   entire job, so `constrain()` always names every class-`guard` row the scope
- *   mounts in the allow list: they stay on the Lead's list, and an OFF row is
- *   refused at execution by the guard instead of vanishing. `wait_agent` is an
- *   OFF guard row for the same reason.
+ * - The Agent's OWN layer is exempt from restrictions, but the delegation and
+ *   messaging tools (`subagent`, `send_message`, `list_agents`, `wait_agent`)
+ *   are ordinary GLOBAL tools, not in the Agent's own layer. The four
+ *   `team_task_*` tools live in an AgentToolRegistry included by
+ *   `tool-agent-team`: they are inherited, but are offered to an Agent only
+ *   while its root Session has Team mode on. `constrain()` names every
+ *   class-`guard` row in the allow list even when the row is not visible yet,
+ *   which is legal because DSH lets a restriction name an included registry's
+ *   unscoped entries in advance. The tools then appear when their feature
+ *   turns on, and an OFF row is refused at execution by the guard instead of
+ *   vanishing. `wait_agent` is an OFF guard row for the same reason.
  * - A guard only denies; it cannot re-allow. Nothing downstream can turn the
  *   Lead's refusal to wait back into a permission.
  *
@@ -141,8 +145,8 @@ const TIMELINE_TOOLS = Object.freeze([
 
 /**
  * Tools denied even though they stay listed: the class-`guard` rows whose
- * toggle is OFF. The Host registers the Team tools as ordinary global tools, so
- * the allow list keeps them visible and the guard is what refuses them.
+ * toggle is OFF. The allow list names them so they appear when their feature
+ * offers them, and the guard is what refuses them.
  */
 const DEFAULT_DENIED_TOOLS = Object.freeze(['wait_agent'])
 
@@ -150,13 +154,14 @@ const DEFAULT_DENIED_TOOLS = Object.freeze(['wait_agent'])
  * The tool universe the settings page toggles, in display order. One entry per
  * tool: `klass` is the only mechanism a toggle can use, `def` the default on/off.
  *
- * - `whitelist` — a preset- or global-layer tool. ON keeps the name in the
- *   Lead's allow list; OFF simply omits it (the allow list hides it).
+ * - `whitelist` — a preset-, global-, or dynamically offered tool. ON keeps the
+ *   name in the Lead's allow list; OFF simply omits it (the allow list hides
+ *   it).
  * - `guard` — a tool that stays on the Lead's list even when it is OFF: the
  *   Team tools and the delegation tool. Every class-`guard` name is ALWAYS in
- *   the allow list (the current Host registers them as ordinary global tools,
- *   so a restriction hides them like any other), and a name that is OFF is
- *   refused at execution through the guard. ON removes the denial.
+ *   the allow list, including Team rows the tool provider offers only after
+ *   Team mode turns on; a name that is OFF is refused at execution through the
+ *   guard. ON removes the denial.
  * - `none` — not reachable by either mechanism (slash commands, `disabled` rows,
  *   a child-only tool). `def` is fixed `false`, the page renders the row
  *   inoperative, and this plugin ignores the name entirely.
@@ -233,7 +238,9 @@ export const LEAD_TOOL_CATALOG = Object.freeze([
 /**
  * Every class-`guard` name, in catalog order. These stay on the Lead's list even
  * when they are OFF — the guard refuses an OFF one at execution — so `constrain()`
- * always adds the ones this scope mounts to the allow list.
+ * names every one of them in the allow list. Names the composition cannot offer
+ * are pruned by the registry's own rejection, so an unmounted guard cannot make
+ * the restriction fail.
  */
 const GUARD_TOOL_NAMES = Object.freeze(
   LEAD_TOOL_CATALOG.filter(entry => entry.klass === 'guard').map(entry => entry.name),
@@ -492,12 +499,13 @@ export function nameList(value, fallback) {
 }
 
 /**
- * Keep only the configured names this scope can actually restrict.
+ * Keep only the configured names currently visible in this scope.
  *
- * A name the scope does not know makes `tools.restrict()` throw, and a name the
- * scope registers itself (an Agent-scope tool) is not restrictable at all, so
- * both are dropped here. Names that are absent are absent for a reason the Lead
- * does not need: a tool it never had needs no rule.
+ * This is the visibility filter for the legacy keep list and for the planning
+ * pair; the catalog path passes its configured names to `restrictPruning`
+ * instead, because a dynamically offered tool (`team_task_*`,
+ * `exit_plan_mode`) can be restrictable before it is visible. A name absent
+ * here may still be named in advance in the restriction.
  * @param {readonly string[]} configured - requested tools for the Lead.
  * @param {Iterable<string>} available - tool names visible in the Lead's scope.
  * @returns {string[]} the configured names that exist in that scope.
@@ -627,14 +635,19 @@ export function rejectedNames(error) {
  * @param {object} tools - the Agent-scoped Tools service.
  * @param {object} agent - the Agent, used as the scope key.
  * @param {string[]} names - candidate allow list.
+ * @param {(accepted: string[]) => void} [onAccepted] - receives the names the
+ *   registry accepted, after any pruning; lets the contract name only tools the
+ *   restriction really keeps.
  * @returns {() => void} the restriction disposer.
  * @throws when every attempt is rejected, or when a rejection names nothing.
  */
-export function restrictPruning(tools, agent, names) {
+export function restrictPruning(tools, agent, names, onAccepted) {
   let candidate = [...names]
   for (let attempt = 0; attempt < RESTRICT_ATTEMPTS; attempt += 1) {
     try {
-      return tools.restrict({ allow: candidate })
+      const dispose = tools.restrict({ allow: candidate })
+      onAccepted?.([...candidate])
+      return dispose
     } catch (error) {
       const rejected = rejectedNames(error)
       const kept = candidate.filter(entry => !rejected.includes(entry))
@@ -768,11 +781,11 @@ export function isTeamLead(agent, teams) {
  *
  * The contract hands the Lead the shared task board, and the current DSH admits
  * `team_task_*` only while the root Session has Team mode on (the base bundle
- * mounts `agent-team` with `defaultEnabled: false`). The Host used to register
- * those tools unconditionally, so a Lead whose user never touched the mode was
- * still told to record tasks it could not create. Enabling the mode here keeps
- * the preset self-sufficient; a profile that wants plain delegation without a
- * board should pick another preset.
+ * mounts `agent-team` with `defaultEnabled: false`). The Lead's allow list
+ * already names the four tools in advance; turning the mode on makes the tool
+ * provider offer them. Enabling the mode here keeps the preset self-sufficient;
+ * a profile that wants plain delegation without a board should pick another
+ * preset.
  *
  * Best effort by construction: the service may be absent, still mounting, or
  * refuse the write, and none of those may fail the Lead's constraint. A failure
@@ -874,11 +887,13 @@ function constrain(agent, config, ctx) {
   try {
     if (available === undefined) throw new Error('the Lead scope could not be read')
     reachable = available
-    // The class-`guard` rows (the Team tools and the delegation tool) are
-    // ordinary inherited tools in the current Host, so a restriction hides them
-    // unless they are named. They are always named — an OFF one is refused by
-    // the guard below instead of vanishing from the Lead's list — except under a
-    // legacy `leadTools`, which wins wholesale.
+    // Every class-`guard` row is named even when it is not visible yet: the
+    // Team tools and `exit_plan_mode` are offered per Agent through an
+    // AgentToolRegistry only after Team mode / plan mode turns on. DSH accepts
+    // an included registry's unscoped entries in `restrict({ allow })` before an
+    // Agent sees them, and `restrictPruning()` drops names this composition
+    // cannot offer. An OFF guard is refused by the guard below instead of
+    // vanishing from the Lead's list. A legacy `leadTools` still wins wholesale.
     // The optional planning pair, resolved against what this scope mounts: the
     // Timeline tools when any is visible, `todo_write` when none is. Both rows
     // default ON in the catalog, so this is what keeps exactly one set; a
@@ -886,9 +901,14 @@ function constrain(agent, config, ctx) {
     const planningKeep = policy.keepConfigured
       ? policy.keep
       : resolvePlanningTools(policy.keep, available, toolToggleMap(config))
-    const kept = selectLeadTools(planningKeep, available)
-    const guardKeep = policy.keepConfigured ? [] : selectLeadTools(GUARD_TOOL_NAMES, available)
-    const allow = [...kept, ...guardKeep]
+    const keptVisible = selectLeadTools(planningKeep, available)
+    // The catalog path names every configured keep row in advance, not only the
+    // rows visible at this instant. `exit_plan_mode` is the same kind of
+    // dynamically offered tool as the Team rows. The legacy path keeps its
+    // visible-only list semantics, and its guard rows stay wholesale-omitted.
+    const kept = policy.keepConfigured ? keptVisible : [...new Set(planningKeep)]
+    const guardKeep = policy.keepConfigured ? [] : [...GUARD_TOOL_NAMES]
+    const allow = [...new Set([...kept, ...guardKeep])]
     const restrictToNothing = () => {
       // `restrict({ allow: [] })` is legal and hides the whole inherited surface
       // (the registry rejects only `{}`), which is the fail-closed outcome for
@@ -914,25 +934,27 @@ function constrain(agent, config, ctx) {
         }
       }
     } else {
-      if (!policy.keepConfigured && kept.length === 0 && planningKeep.length > 0) {
+      if (!policy.keepConfigured && keptVisible.length === 0 && planningKeep.length > 0) {
         // The whitelist toggles named tools this scope does not mount (e.g.
         // `pwsh` on Linux); the Lead still keeps the Team tools, but say so.
         const absent = planningKeep.filter(entry => !available.includes(entry))
         warn(ctx, `${name}: ${absent.join(', ')} ${absent.length === 1 ? 'is' : 'are'} not mounted in this scope; the Lead keeps only the Team tools`)
       }
-      if (allow.length < available.length) {
-        // At least one kept name is restrictable; a mixed known+absent list
-        // lands here and restricts to the known names only.
-        try {
-          disposers.push(restrictPruning(scopedTools, agent, allow))
-          reachable = allow
-        } catch (error) {
-          // Non-empty by user intent yet zero RESTRICTABLE names: every kept
-          // tool is registered in this Agent's own scope or is otherwise
-          // unreachable by `restrict()`. Keep nothing rather than fail open.
-          restrictToNothing()
-          warn(ctx, `${name}: none of ${allow.length} configured tools for the Lead is restrictable; the Lead keeps none of its preset tools (${error instanceof Error ? error.message : String(error)})`)
-        }
+      // Always apply the exact allow list, even when every tool visible right
+      // now happens to be named. Skipping the restriction here would let an
+      // unlisted tool that a provider adds later bypass the allow list
+      // (fail-open); names ordered in advance keep their intended tools usable
+      // when their feature turns on.
+      try {
+        disposers.push(restrictPruning(scopedTools, agent, allow, accepted => {
+          reachable = accepted
+        }))
+      } catch (error) {
+        // Non-empty by user intent yet zero RESTRICTABLE names: every kept
+        // tool is registered in this Agent's own scope or is otherwise
+        // unreachable by `restrict()`. Keep nothing rather than fail open.
+        restrictToNothing()
+        warn(ctx, `${name}: none of ${allow.length} configured tools for the Lead is restrictable; the Lead keeps none of its preset tools (${error instanceof Error ? error.message : String(error)})`)
       }
     }
   } catch (error) {

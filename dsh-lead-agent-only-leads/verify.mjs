@@ -5,11 +5,11 @@
  * Runs without a live Host and checks four things:
  *
  * 1. the pure helpers `index.js` exports;
- * 2. the behaviour of `apply()` against a model of the two scope layers that
- *    matter — a preset layer the Agent INHERITS (which a restriction can filter)
- *    and the Agent's OWN layer, where the Agent Teams plugin registers the team
- *    tools (which a restriction cannot touch). The model therefore also proves
- *    that `wait_agent` survives the restriction, which is why the guard exists;
+ * 2. the behaviour of `apply()` against a model of the inherited surface, where
+ *    a restriction applies, including tools an AgentToolRegistry offers only
+ *    after its feature turns on. The model proves both that dynamic Team tools
+ *    become usable when they appear and that `wait_agent` survives the
+ *    restriction, which is why the guard exists;
  * 3. the structure of `cordis.patch.yml`, deep-parsed with the harness's own
  *    js-yaml when the checkout is reachable. The decisive check is that this
  *    preset mounts the same rows, in the same order, as the shipped `standard`
@@ -64,14 +64,25 @@ const {
 } = await import('./index.js')
 
 /**
+ * The four Team board tools. In the current Host `tool-agent-team` registers
+ * them in an AgentToolRegistry that it includes globally, but offers each one
+ * to an Agent only while that Agent's root Session has Team mode on. The
+ * restriction can nevertheless name them before they appear, because DSH lets
+ * an allow list name an included registry's unscoped entries in advance.
+ */
+const TEAM_TOOL_NAMES = [
+  'team_task_create', 'team_task_list', 'team_task_get', 'team_task_update',
+]
+
+/**
  * Tool names an Agent of this profile inherits — every row a restriction can
- * reach: the preset rows AND the base bundle's global rows. The current Host
- * registers the Team tools and the delegation tools globally (the Agent Teams
- * package mounts `tool-agent-team` and `tool-subagent-control` in the base
- * bundle, not in an Agent scope), so `tools.restrict({ allow })` hides them
- * exactly like a preset tool. The plan-mode row registers only
- * `exit_plan_mode`: plan mode itself is session state the user enters (the
- * `/plan` command or the composer), not a tool.
+ * reach: the preset rows AND the base bundle's global rows. The delegation and
+ * messaging tools are ordinary global rows. The Team task tools are inherited
+ * too, but are offered dynamically by Team mode; `exit_plan_mode` is inherited
+ * and offered dynamically by plan mode. A restriction filters all of them once
+ * they are visible. The plan-mode row registers only `exit_plan_mode`: plan
+ * mode itself is session state the user enters (the `/plan` command or the
+ * composer), not a tool.
  *
  * The five Timeline tools are registered by the OPTIONAL Timeline bundle
  * (`@deepseek-ai/dsh-timeline`), so they are deliberately NOT part of the
@@ -85,7 +96,7 @@ const INHERITED_SURFACE = [
   'subagent', 'subagent_fork', 'list_subagent_models', 'workflow', 'todo_write',
   'ask_user_question', 'web_search', 'web_fetch', 'present', 'skill', 'exit_plan_mode',
   'send_message', 'list_agents', 'interrupt_agent', 'wait_agent',
-  'team_task_create', 'team_task_list', 'team_task_get', 'team_task_update',
+  ...TEAM_TOOL_NAMES,
 ]
 
 /**
@@ -157,24 +168,32 @@ let sequence = 0
 
 /**
  * Model one Agent's tool layers.
- * @param {object} [options] - preset id, Team role, extra session header.
+ * @param {object} [options] - preset id, Team role, extra session header,
+ *   initially visible surface, and inherited tools the registry already knows
+ *   but the Agent does not see yet (`deferred`).
  * @returns {object} the agent plus readers for what was registered on it.
  */
-function makeAgent({ preset = 'lead-agent-only-leads', role = 'lead', header = {}, surface = INHERITED_SURFACE } = {}) {
+function makeAgent({
+  preset = 'lead-agent-only-leads',
+  role = 'lead',
+  header = {},
+  surface = INHERITED_SURFACE,
+  deferred = [],
+} = {}) {
   let allow
   const guards = []
   const sections = new Map()
-  // The restrictable universe grows with the surface: a test that models a
-  // late-mounted bundle's tools (or a catalog-external name) passes them here
-  // so `restrict()` accepts them, exactly as the real registry would accept
-  // every row the composition mounts.
-  const restrictable = new Set(surface)
+  // A deferred tool is mounted and restrictable, but its feature has not
+  // offered it to this Agent yet (Team mode off, plan mode inactive). DSH lets
+  // `restrict({ allow })` name such an included entry in advance; it becomes
+  // visible only after the provider adds it for this Agent.
+  const offered = new Set(surface)
+  const restrictable = new Set([...surface, ...deferred])
   const agent = { id: `session-${sequence += 1}`, __role: role, session: { header: { agentPreset: preset, ...header } } }
-  // The Agent's view: everything it inherits, filtered by any restriction. The
-  // current Host registers the Team tools globally, so the model keeps no
-  // Agent-layer exemption; `constrain()` names them in the allow list instead.
-  // `surface` models the optional Timeline bundle's tools as extra global rows.
-  const visible = () => (allow ?? surface)
+  // The Agent's view: offered tools filtered by any restriction. A restriction
+  // cannot make an unoffered tool visible, so allow-list names in advance do not
+  // show up until `offer()` models the provider adding them.
+  const visible = () => [...offered].filter(name => allow === undefined || allow.includes(name))
   const tools = {
     getAll: () => visible().map(name => ({ name })),
     restrict: filter => {
@@ -208,6 +227,7 @@ function makeAgent({ preset = 'lead-agent-only-leads', role = 'lead', header = {
     sections,
     activeAllow: () => allow,
     names: visible,
+    offer: (...names) => { for (const name of names) offered.add(name) },
     deny: name => guards.map(guard => guard({ name })).find(reason => reason !== undefined),
   }
 }
@@ -621,8 +641,14 @@ check('the registered contract follows the resolved policy (delegation opt-in sh
 })
 
 check('a scope that does not mount exit_plan_mode names only the tools it really keeps', () => {
-  const lead = makeAgent({ preset: 'lead-agent-only-leads', role: 'lead' })
-  lead.agent.ctx.tools.getAll = () => INHERITED_SURFACE.filter(name => name !== 'exit_plan_mode').map(name => ({ name }))  // no Timeline bundle
+  // Not mounted means plan-mode is absent from the composition, so the tool is
+  // neither visible nor restrictable — unlike a mounted plan-mode whose tool is
+  // merely not offered until plan mode starts.
+  const lead = makeAgent({
+    preset: 'lead-agent-only-leads',
+    role: 'lead',
+    surface: INHERITED_SURFACE.filter(name => name !== 'exit_plan_mode'),
+  })
   const { host, warnings } = makeHost({ agents: [lead.agent], presets: presetRegistry, teams: roster })
   apply(host, {})
   assert.deepEqual(lead.activeAllow(), ['ask_user_question', 'todo_write', 'present', ...GUARD_NAMES], 'the unmounted planner is pruned from the keep list')
@@ -1076,8 +1102,11 @@ check('A keep list naming a tool the registry rejects is pruned, not fatal', () 
 // warns", whose scenario is now case (b).
 
 check('(b) LEGACY leadTools naming only absent tools keeps the preset tools and warns', () => {
-  const lead = makeAgent({ preset: 'lead-agent-only-leads', role: 'lead' })
-  lead.agent.ctx.tools.getAll = () => []
+  const lead = makeAgent({
+    preset: 'lead-agent-only-leads',
+    role: 'lead',
+    surface: INHERITED_SURFACE.filter(name => name !== 'pwsh'),
+  })
   const { host, warnings } = makeHost({ agents: [lead.agent], presets: presetRegistry, teams: roster })
   apply(host, { leadTools: ['pwsh'] })
   assert.equal(lead.activeAllow(), undefined, 'an explicit legacy keep list is the ONE retained warn-and-keep path')
@@ -1086,10 +1115,13 @@ check('(b) LEGACY leadTools naming only absent tools keeps the preset tools and 
 })
 
 check('(a) TOGGLE-derived keep list of only absent tools keeps only the Team tools and warns', () => {
-  const lead = makeAgent({ preset: 'lead-agent-only-leads', role: 'lead' })
   // A scope without `pwsh` (platform-conditional row); every whitelist toggle is
   // off, so the only kept names are the always-named guard rows.
-  lead.agent.ctx.tools.getAll = () => INHERITED_SURFACE.filter(name => name !== 'pwsh').map(name => ({ name }))
+  const lead = makeAgent({
+    preset: 'lead-agent-only-leads',
+    role: 'lead',
+    surface: INHERITED_SURFACE.filter(name => name !== 'pwsh'),
+  })
   const { host, warnings } = makeHost({ agents: [lead.agent], presets: presetRegistry, teams: roster })
   apply(host, { tools: { ...ALL_WHITELIST_OFF, pwsh: true } })
   assert.deepEqual(lead.activeAllow(), GUARD_NAMES, 'a toggle-derived list resolving to no preset tool still fails closed onto the Team tools')
@@ -1105,8 +1137,11 @@ check('(a) TOGGLE-derived keep list of only absent tools keeps only the Team too
 })
 
 check('(c) MIXED toggle list of known and absent tools restricts to the known name only', () => {
-  const lead = makeAgent({ preset: 'lead-agent-only-leads', role: 'lead' })
-  lead.agent.ctx.tools.getAll = () => INHERITED_SURFACE.filter(name => name !== 'pwsh').map(name => ({ name }))
+  const lead = makeAgent({
+    preset: 'lead-agent-only-leads',
+    role: 'lead',
+    surface: INHERITED_SURFACE.filter(name => name !== 'pwsh'),
+  })
   const { host, warnings } = makeHost({ agents: [lead.agent], presets: presetRegistry, teams: roster })
   apply(host, { tools: { ...ALL_WHITELIST_OFF, read: true, pwsh: true } })
   assert.deepEqual(lead.activeAllow(), ['read', ...GUARD_NAMES], 'the known name is kept, the absent one is dropped, and the guard rows stay')
@@ -1193,6 +1228,100 @@ check('constraining a Lead turns Team mode on for its root Session, once', () =>
   apply(bare.host, {})
   assert.deepEqual(plain.activeAllow(), DEFAULT_ALLOW_NO_TIMELINE, 'the Lead is still constrained without the mode controls')
   assert.equal(bare.warnings.length, 0, `no warnings expected, got: ${bare.warnings.join(' | ')}`)
+})
+
+check('Team tools absent at first constrain become usable when Team mode offers them', () => {
+  const surface = INHERITED_SURFACE.filter(name => !TEAM_TOOL_NAMES.includes(name))
+  const lead = makeAgent({ preset: 'lead-agent-only-leads', role: 'lead', surface, deferred: TEAM_TOOL_NAMES })
+  const calls = []
+  let enabled = false
+  let visibleBeforeOffer
+  let allowBeforeOffer
+  const teams = {
+    tryMembership: () => ({ role: 'lead' }),
+    isEnabled: () => enabled,
+    setEnabled: (agent, value) => {
+      calls.push([agent.id, value])
+      enabled = value
+      // Snapshot after `constrain()` has installed the restriction, before the
+      // Team tool provider would add the tools for this Agent.
+      visibleBeforeOffer = TEAM_TOOL_NAMES.filter(name => lead.names().includes(name))
+      allowBeforeOffer = lead.activeAllow()
+      lead.offer(...TEAM_TOOL_NAMES)
+      return Promise.resolve()
+    },
+  }
+  const { host, warnings } = makeHost({ agents: [lead.agent], presets: presetRegistry, teams })
+  apply(host, {})
+
+  assert.deepEqual(calls, [[lead.agent.id, true]], 'the Lead asks the Team service to turn Team mode on')
+  assert.deepEqual(visibleBeforeOffer, [], 'the Team tools are not visible before their provider offers them')
+  for (const name of TEAM_TOOL_NAMES) {
+    assert.equal(allowBeforeOffer.includes(name), true, `${name} must be named in the allow list before it appears`)
+    assert.equal(lead.names().includes(name), true, `${name} must become usable once Team mode offers it`)
+  }
+  assert.equal(lead.deny('team_task_list'), undefined, 'a default-ON Team tool stays allowed once it appears')
+  assert.equal(warnings.length, 0, `no warnings expected, got: ${warnings.join(' | ')}`)
+})
+
+check('exit_plan_mode is kept for a mounted plan-mode; unlisted late tools stay hidden', () => {
+  const surface = INHERITED_SURFACE.filter(name => name !== 'exit_plan_mode')
+  const lead = makeAgent({
+    preset: 'lead-agent-only-leads',
+    role: 'lead',
+    surface,
+    // plan-mode is mounted, so its AgentToolRegistry can allow the tool in
+    // advance, but does not offer it until plan mode starts. The unrelated late
+    // tool is mounted/restrictable yet never configured for the Lead.
+    deferred: ['exit_plan_mode', 'late_unlisted_tool'],
+  })
+  const { host, warnings } = makeHost({ agents: [lead.agent], presets: presetRegistry, teams: roster })
+  apply(host, {})
+
+  assert.equal(lead.activeAllow().includes('exit_plan_mode'), true, 'the plan-mode tool must be named in advance so entering plan mode keeps exit_plan_mode usable')
+  assert.equal(lead.names().includes('exit_plan_mode'), false, 'plan mode has not offered the tool yet')
+  lead.offer('exit_plan_mode', 'late_unlisted_tool')
+  assert.equal(lead.names().includes('exit_plan_mode'), true, 'exit_plan_mode becomes usable when plan mode offers it')
+  assert.equal(lead.names().includes('late_unlisted_tool'), false, 'an inherited tool outside the allow list stays hidden (fail closed)')
+  assert.equal(lead.activeAllow().includes('late_unlisted_tool'), false, 'the restriction names only Lead tools')
+  assert.equal(warnings.length, 0, `no warnings expected, got: ${warnings.join(' | ')}`)
+})
+
+check('a guard row the composition does not mount is pruned, not fatal', () => {
+  const lead = makeAgent({
+    preset: 'lead-agent-only-leads',
+    role: 'lead',
+    surface: INHERITED_SURFACE.filter(name => name !== 'interrupt_agent'),
+  })
+  const { host, warnings } = makeHost({ agents: [lead.agent], presets: presetRegistry, teams: roster })
+  apply(host, {})
+
+  assert.deepEqual(
+    lead.activeAllow(),
+    DEFAULT_ALLOW_NO_TIMELINE.filter(name => name !== 'interrupt_agent'),
+    'the unmounted guard row is dropped while the rest of the allow list still applies',
+  )
+  assert.equal(warnings.length, 0, `no warnings expected, got: ${warnings.join(' | ')}`)
+})
+
+check('an allow list covering the current surface still hides a later unlisted tool', () => {
+  // Every tool visible right now is allowed, so skipping the restriction would
+  // fail open when a provider offers an unrelated tool later.
+  const currentSurface = ['ask_user_question', 'todo_write', 'exit_plan_mode', 'present', ...GUARD_NAMES]
+  const lead = makeAgent({
+    preset: 'lead-agent-only-leads',
+    role: 'lead',
+    surface: currentSurface,
+    deferred: ['late_unlisted_tool'],
+  })
+  const { host, warnings } = makeHost({ agents: [lead.agent], presets: presetRegistry, teams: roster })
+  apply(host, {})
+
+  assert.deepEqual(lead.names(), currentSurface, 'the current surface is fully allowed')
+  lead.offer('late_unlisted_tool')
+  assert.equal(lead.names().includes('late_unlisted_tool'), false, 'the exact allow list still applies after the surface grows')
+  assert.equal(lead.activeAllow().includes('late_unlisted_tool'), false)
+  assert.equal(warnings.length, 0, `no warnings expected, got: ${warnings.join(' | ')}`)
 })
 
 check('a class-none toggle has no effect on either list', () => {
