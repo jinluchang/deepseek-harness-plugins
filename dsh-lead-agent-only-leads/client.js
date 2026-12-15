@@ -196,6 +196,18 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * Catalog-external tools that default ON: the terminal bundle's two shipped
+     * packages. Other unknown live rows stay OFF by default. Mirrors the host's
+     * `DEFAULT_ON_LIVE_TOOLS`; keyed by name because the live registry cannot say
+     * which plugin registered a row.
+     */
+    const DEFAULT_ON_LIVE_TOOLS = Object.freeze([
+      ...TOOL_PROVIDERS['@deepseek-ai/dsh-tool-terminal'],
+      ...TOOL_PROVIDERS['@deepseek-ai/dsh-terminal-panel'],
+    ]);
+    const DEFAULT_ON_LIVE_TOOL_NAMES = new Set(DEFAULT_ON_LIVE_TOOLS);
+
+    /**
      * The logical RPC channel and endpoint the page reads the LIVE tool
      * universe from, mirroring the host half's `LIVE_CATALOG_CHANNEL` /
      * `LIVE_CATALOG_ENDPOINT`.
@@ -210,6 +222,7 @@ window.__ModuleLoader__.load({
       'intro': 'Choose which tools a Team Lead may use under the Lead agent only leads preset. The rest of the Team always keeps the standard surface.',
       'applyNote': 'Changes apply to Leads set up after the change. A Lead that is already running keeps the tools it already has.',
       'mirrorExtra': 'This row is served by the running profile\'s live tool registry, not by this page\'s static catalog. It is OFF by default and never granted implicitly; turning it ON keeps it for Leads set up afterwards.',
+      'mirrorExtraDefaultOn': 'This row is served by the running profile\'s live tool registry, not by this page\'s static catalog. It is ON by default for the terminal bundle; turning it OFF withholds it from Leads set up afterwards.',
       'mirrorUnavailable': 'The live tool registry did not answer, so this page shows only the built-in catalog. Tools mounted by the running profile may be missing.',
       'contract.title': 'Lead contract prompt for the current selection',
       'contract.note': 'Preview only. This is the prompt a Lead of this preset receives. It is derived from this page\'s catalog and toggles, so it cannot know which of these tools the running profile actually mounts.',
@@ -290,6 +303,7 @@ window.__ModuleLoader__.load({
       'intro': '选择「Lead 只负责带领」预设下 Team Lead 可以使用的工具。Team 其他成员始终保持标准工具面。',
       'applyNote': '更改对之后建立的 Lead 生效。正在运行的 Lead 会保留现有工具。',
       'mirrorExtra': '这一行来自运行中 Profile 的实时工具注册表，而不是本页的内置目录。它默认关闭、不会被隐式授予；打开后，之后建立的 Lead 会保留它。',
+      'mirrorExtraDefaultOn': '这一行来自运行中 Profile 的实时工具注册表，而不是本页的内置目录。终端工具包默认开启；关闭后，之后建立的 Lead 将不再保留它。',
       'mirrorUnavailable': '实时工具注册表没有应答，本页只显示内置目录；运行中 Profile 挂载的工具可能缺失。',
       'contract.title': '当前选择对应的 Lead 契约提示词',
       'contract.note': '仅为预览。这是该预设下的 Lead 实际收到的提示词；它由本页的目录与开关推导，无法得知运行中的 Profile 实际挂载了哪些工具。',
@@ -461,9 +475,10 @@ window.__ModuleLoader__.load({
      * order is kept: the served rows that carry a catalog name replace the
      * static baseline row in place; extra names (mounted by the running
      * profile, absent from this page's catalog) are appended after it, sorted,
-     * as `whitelist` rows with `def: false` — displayed, toggleable, and OFF by
-     * default, mirroring the host's implicit-whitelist rule. A malformed or
-     * missing payload degrades to the static rows with `ok: false`.
+     * as `whitelist` rows — displayed and toggleable. Terminal-bundle extras
+     * default ON; every other extra defaults OFF, mirroring the host's
+     * implicit-whitelist rule. A malformed or missing payload degrades to the
+     * static rows with `ok: false`.
      * @param payload - the served catalog value, or anything else.
      * @returns {{ ok: boolean, rows: Array<object> }} the merged display rows.
      */
@@ -484,10 +499,11 @@ window.__ModuleLoader__.load({
         const klass = known && (served.klass === 'whitelist' || served.klass === 'guard' || served.klass === 'none')
           ? served.klass
           : 'whitelist';
-        const def = known ? served.def === true : false;
+        const def = known ? served.def === true : DEFAULT_ON_LIVE_TOOL_NAMES.has(toolName);
         const row = { name: toolName, description, klass, def, live: served.live === true };
         // An extra (catalog-external) row carries a flag the page renders as
-        // the "live registry row, OFF by default" note; baseline rows never do.
+        // a live-registry note (the default-on variant for terminal rows);
+        // baseline rows never do.
         if (known) byName.set(toolName, row);
         else if (!extras.some(existing => existing.name === toolName)) extras.push({ ...row, extra: true });
       }
@@ -788,7 +804,7 @@ Hand every part of the job out, and answer the user as soon as it is out.
             ? null
             : h('p', { className: 'dll-row-default' }, t(entry.def ? 'default.on' : 'default.off')),
           extra === true
-            ? h('p', { className: 'dll-row-none' }, t('mirrorExtra'))
+            ? h('p', { className: 'dll-row-none' }, t(entry.def ? 'mirrorExtraDefaultOn' : 'mirrorExtra'))
             : null,
           reason === undefined
             ? null
@@ -817,9 +833,10 @@ Hand every part of the job out, and answer the user as soon as it is out.
      * every catalog tool grouped by its shipped-catalog provider package, each
      * row with its description, its default, and its toggle. On mount it fetches the LIVE tool universe from
      * the Host's settings RPC channel and merges it into the static baseline
-     * (extra names appended, OFF by default); a failed or timed-out read falls
-     * back to the static baseline and says so. The fetch runs once per page
-     * mount — there is no live subscription.
+     * (extra names appended; terminal-bundle rows default ON, other extra rows
+     * OFF); a failed or timed-out read falls back to the static baseline and
+     * says so. The fetch runs once per page mount — there is no live
+     * subscription.
      * @param props - slot owner props, the injected face, and localized copy.
      * @returns the page element tree.
      */
@@ -953,6 +970,8 @@ Hand every part of the job out, and answer the user as soon as it is out.
       /** Shipped-catalog provider grouping; verify.mjs exercises both branches. */
       groupRows,
       TOOL_PROVIDERS,
+      /** Catalog-external terminal-bundle tools; verify.mjs checks host/client parity. */
+      DEFAULT_ON_LIVE_TOOLS,
       /**
        * Register the dictionaries, follow the Host namespace, and mount the page.
        * @param ctx - client root context.

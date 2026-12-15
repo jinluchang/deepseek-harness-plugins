@@ -47,6 +47,7 @@ const {
   buildLiveCatalog,
   Config,
   catalogDefaults,
+  DEFAULT_ON_LIVE_TOOLS,
   isTeamLead,
   LEAD_TOOL_CATALOG,
   leadContract,
@@ -72,6 +73,17 @@ const {
  */
 const TEAM_TOOL_NAMES = [
   'team_task_create', 'team_task_list', 'team_task_get', 'team_task_update',
+]
+
+/**
+ * The eight tools shipped by `@deepseek-ai/dsh-experimental-terminal-bundle`
+ * (its `tool-terminal` and `terminal-panel` packages), confirmed against the
+ * installed DSH checkout. They are the only catalog-external tools that default
+ * ON; a change to this list must be deliberate in both host and client.
+ */
+const EXPECTED_TERMINAL_BUNDLE_TOOLS = [
+  'terminal_close', 'terminal_list', 'terminal_open', 'terminal_read',
+  'terminal_send', 'terminal_signal', 'user_terminal_list', 'user_terminal_read',
 ]
 
 /**
@@ -787,6 +799,11 @@ function makeRootTools(descriptions) {
   }
 }
 
+check('DEFAULT_ON_LIVE_TOOLS names exactly the terminal-bundle tool set', () => {
+  assert.deepEqual([...DEFAULT_ON_LIVE_TOOLS], EXPECTED_TERMINAL_BUNDLE_TOOLS,
+    'the default-ON live tools must be exactly the two terminal packages confirmed in DSH')
+})
+
 check('buildLiveCatalog merges the registry into the static baseline, in catalog order', () => {
   const root = makeRootTools([
     ['bash', 'Runs shell commands.'],
@@ -815,13 +832,37 @@ check('buildLiveCatalog merges the registry into the static baseline, in catalog
   for (const row of served.tools) {
     assert.deepEqual(Object.keys(row).sort(), ['def', 'description', 'klass', 'live', 'name'], `row ${row.name} must be plain metadata`)
   }
-  // Extra names follow the baseline, sorted, as whitelist rows OFF by default.
+  // Extra names follow the baseline, sorted, as whitelist rows; unknown extras
+  // stay OFF by default.
   const extras = served.tools.slice(LEAD_TOOL_CATALOG.length)
   assert.deepEqual(extras.map(row => row.name), ['zz_extra', 'alpha_extra'].sort(), 'extras trail the baseline, sorted')
   for (const row of extras) {
     assert.equal(row.klass, 'whitelist', `extra ${row.name} is a whitelist row`)
     assert.equal(row.def, false, `extra ${row.name} is OFF by default: a mirror must never grant a tool implicitly`)
   }
+})
+
+check('buildLiveCatalog marks terminal-bundle extras default ON and other extras OFF', () => {
+  const root = makeRootTools([
+    ...DEFAULT_ON_LIVE_TOOLS.map(name => [name, `Serves ${name}.`]),
+    ['brand_new_tool', 'Mounted by a future bundle.'],
+  ])
+  const served = buildLiveCatalog({ readAll: () => root.getAll() })
+  const extras = served.tools.slice(LEAD_TOOL_CATALOG.length)
+
+  assert.deepEqual(
+    extras.map(row => row.name),
+    [...DEFAULT_ON_LIVE_TOOLS, 'brand_new_tool'].sort(),
+    'terminal-bundle extras and other extras trail the baseline, sorted',
+  )
+  for (const name of DEFAULT_ON_LIVE_TOOLS) {
+    const row = extras.find(entry => entry.name === name)
+    assert.equal(row.def, true, `${name} must be served as default-ON`)
+    assert.equal(row.klass, 'whitelist')
+    assert.equal(row.live, true)
+    assert.equal(row.description, `Serves ${name}.`, 'the served description is still carried')
+  }
+  assert.equal(extras.find(row => row.name === 'brand_new_tool').def, false, 'other unknown extras stay OFF by default')
 })
 
 check('buildLiveCatalog degrades gracefully: a throwing or absent root still serves the catalog', () => {
@@ -865,6 +906,35 @@ check('resolveToolPolicy keeps a catalog-external mounted tool that was toggled 
   assert.deepEqual(resolveToolPolicy({}, available).keep, KEPT_BY_DEFAULT)
 })
 
+check('terminal-bundle extras default ON; explicit false hides them; other extras stay OFF', () => {
+  const available = [...INHERITED_SURFACE, ...DEFAULT_ON_LIVE_TOOLS, 'brand_new_tool']
+  const fresh = resolveToolPolicy({}, available)
+  for (const name of DEFAULT_ON_LIVE_TOOLS) {
+    assert.equal(fresh.keep.includes(name), true, `${name} is kept by default when mounted`)
+  }
+  assert.deepEqual(
+    fresh.keep.slice(KEPT_BY_DEFAULT.length),
+    [...DEFAULT_ON_LIVE_TOOLS].sort(),
+    'the terminal-bundle tools trail the catalog keep list, sorted',
+  )
+  assert.equal(fresh.keep.includes('brand_new_tool'), false, 'other unknown mounted extras stay OFF by default')
+
+  const hidden = resolveToolPolicy({ tools: { terminal_open: false } }, available)
+  assert.equal(hidden.keep.includes('terminal_open'), false, 'explicit tools.terminal_open=false must hide it')
+  for (const name of DEFAULT_ON_LIVE_TOOLS.filter(entry => entry !== 'terminal_open')) {
+    assert.equal(hidden.keep.includes(name), true, `${name} stays ON when only another terminal tool is turned off`)
+  }
+  assert.equal(hidden.keep.includes('brand_new_tool'), false)
+
+  const unmounted = resolveToolPolicy({}, INHERITED_SURFACE)
+  for (const name of DEFAULT_ON_LIVE_TOOLS) {
+    assert.equal(unmounted.keep.includes(name), false, `${name} is not kept when the composition does not mount it`)
+  }
+
+  const explicitOn = resolveToolPolicy({ tools: { brand_new_tool: true } }, available)
+  assert.equal(explicitOn.keep.includes('brand_new_tool'), true, 'an explicit ON still keeps another unknown extra')
+})
+
 check('a toggled-ON catalog-external tool SURVIVES constrain() instead of being dropped', () => {
   const surface = [...INHERITED_SURFACE, ...TIMELINE_TOOLS, 'brand_new_tool']
   const lead = makeAgent({ preset: 'lead-agent-only-leads', role: 'lead', surface })
@@ -888,6 +958,33 @@ check('an untoggled catalog-external tool is hidden by default (OFF-by-default m
   const { host } = makeHost({ agents: [lead.agent], presets: presetRegistry, teams: roster })
   apply(host, {})
   assert.equal(lead.activeAllow().includes('brand_new_tool'), false, 'an unknown mounted tool must be hidden until toggled ON')
+})
+
+check('a fresh Lead keeps mounted terminal-bundle tools; explicit false hides one', () => {
+  const surface = [...INHERITED_SURFACE, ...DEFAULT_ON_LIVE_TOOLS, 'brand_new_tool']
+  const lead = makeAgent({ preset: 'lead-agent-only-leads', role: 'lead', surface })
+  const { host, warnings } = makeHost({ agents: [lead.agent], presets: presetRegistry, teams: roster })
+  apply(host, {})
+
+  const allow = lead.activeAllow()
+  for (const name of DEFAULT_ON_LIVE_TOOLS) {
+    assert.equal(allow.includes(name), true, `${name} must be in a fresh Lead's allow list when mounted`)
+    assert.equal(lead.names().includes(name), true, `${name} must be visible to a fresh Lead when mounted`)
+  }
+  assert.equal(allow.includes('brand_new_tool'), false, 'other unknown extras stay OFF for a fresh Lead')
+  const text = lead.sections.get('lead-agent-only-leads:contract').text
+  assert.ok(text.includes('`terminal_open`'), 'the Lead contract names a kept terminal-bundle tool')
+  assert.equal(warnings.length, 0, `no warnings expected, got: ${warnings.join(' | ')}`)
+
+  // An explicit profile override still wins over the terminal-bundle default.
+  const off = makeAgent({ preset: 'lead-agent-only-leads', role: 'lead', surface })
+  const offHost = makeHost({ agents: [off.agent], presets: presetRegistry, teams: roster })
+  apply(offHost.host, { tools: { terminal_open: false } })
+  assert.equal(off.activeAllow().includes('terminal_open'), false, 'explicit terminal_open=false must hide it from the Lead')
+  for (const name of DEFAULT_ON_LIVE_TOOLS.filter(entry => entry !== 'terminal_open')) {
+    assert.equal(off.activeAllow().includes(name), true, `${name} stays ON when only terminal_open is turned off`)
+  }
+  assert.equal(offHost.warnings.length, 0, `no warnings expected, got: ${offHost.warnings.join(' | ')}`)
 })
 
 // --- behaviour on a Lead ----------------------------------------------------
@@ -1899,6 +1996,13 @@ if (!existsSync(CLIENT_PATH)) {
       assert.equal(typeof face.staticRows, 'function', 'the face must expose staticRows')
       assert.equal(typeof face.mergeLiveRows, 'function', 'the face must expose mergeLiveRows')
       assert.equal(typeof face.fetchLiveRows, 'function', 'the face must expose fetchLiveRows')
+      assert.notEqual(face.DEFAULT_ON_LIVE_TOOLS, undefined, 'the face must expose DEFAULT_ON_LIVE_TOOLS')
+      assert.deepEqual(face.DEFAULT_ON_LIVE_TOOLS, DEFAULT_ON_LIVE_TOOLS,
+        'the client and host terminal-bundle default-ON sets must match exactly')
+      assert.deepEqual([...face.DEFAULT_ON_LIVE_TOOLS].sort(), [
+        ...face.TOOL_PROVIDERS['@deepseek-ai/dsh-tool-terminal'],
+        ...face.TOOL_PROVIDERS['@deepseek-ai/dsh-terminal-panel'],
+      ].sort(), 'the default-ON set must be exactly the two terminal package tool lists')
       // The static fallback is exactly the catalog, with no live claims.
       const baseline = face.staticRows()
       assert.deepEqual(baseline.map(row => row.name), LEAD_TOOL_CATALOG.map(entry => entry.name))
@@ -1915,6 +2019,19 @@ if (!existsSync(CLIENT_PATH)) {
       const extraRow = merged.rows.find(row => row.name === 'brand_new_tool')
       assert.equal(extraRow.klass, 'whitelist')
       assert.equal(extraRow.def, false, 'an extra row is OFF by default on the client too')
+      // Terminal-bundle extras default ON on the client, even if an older Host
+      // payload still carries def:false for them.
+      const terminalPayload = {
+        tools: DEFAULT_ON_LIVE_TOOLS.map(name => ({
+          name, description: `Serves ${name}.`, klass: 'whitelist', def: false, live: true,
+        })),
+      }
+      const terminalMerged = face.mergeLiveRows(terminalPayload)
+      for (const name of DEFAULT_ON_LIVE_TOOLS) {
+        const row = terminalMerged.rows.find(entry => entry.name === name)
+        assert.equal(row.def, true, `client row ${name} must default ON`)
+        assert.equal(row.extra, true, `client row ${name} is still a live-registry extra`)
+      }
       // Malformed or absent payloads degrade to the static baseline.
       for (const junk of [undefined, null, {}, { tools: 'nope' }, 42]) {
         const degraded = face.mergeLiveRows(junk)
@@ -1948,6 +2065,10 @@ if (!existsSync(CLIENT_PATH)) {
       assert.notEqual(face.TOOL_PROVIDERS, undefined, 'the face must expose the shipped-catalog provider table')
       assert.deepEqual(face.TOOL_PROVIDERS['@deepseek-ai/dsh-tool-terminal'],
         ['terminal_close', 'terminal_list', 'terminal_open', 'terminal_read', 'terminal_send', 'terminal_signal'])
+      assert.deepEqual(face.TOOL_PROVIDERS['@deepseek-ai/dsh-terminal-panel'],
+        ['user_terminal_list', 'user_terminal_read'])
+      assert.deepEqual([...face.DEFAULT_ON_LIVE_TOOLS], EXPECTED_TERMINAL_BUNDLE_TOOLS,
+        'the client default-ON set must be exactly the confirmed terminal-bundle tools')
       const groupedServed = buildLiveCatalog({ readAll: () => [
         { name: 'terminal_open', description: 'Terminal.', klass: 'whitelist', def: false, live: true },
         { name: 'terminal_list', description: 'Terminal.', klass: 'whitelist', def: false, live: true },
@@ -1962,6 +2083,11 @@ if (!existsSync(CLIENT_PATH)) {
       assert.notEqual(terminalGroup, undefined, 'terminal_* rows must group under their shipped package')
       assert.deepEqual(terminalGroup.rows.map(row => row.name), ['terminal_list', 'terminal_open', 'user_terminal_list'],
         'both terminal tool packages fold into the bundle group, in incoming order')
+      for (const name of ['terminal_list', 'terminal_open', 'user_terminal_list']) {
+        assert.equal(groupedRows.find(row => row.name === name).def, true, `${name} must remain default ON through grouping`)
+      }
+      assert.equal(groupedRows.find(row => row.name === 'brand_new_tool').def, false,
+        'another unknown live row stays OFF through grouping')
       const fallback = groups.at(-1)
       assert.equal(fallback.provider, null, 'the fallback group must be appended last')
       assert.ok(fallback.rows.some(row => row.name === 'brand_new_tool'), 'an unknown live row lands in the fallback group')

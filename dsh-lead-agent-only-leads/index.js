@@ -144,6 +144,29 @@ const TIMELINE_TOOLS = Object.freeze([
 ])
 
 /**
+ * Catalog-external tools supplied by
+ * `@deepseek-ai/dsh-experimental-terminal-bundle` that default ON.
+ *
+ * They are not in `LEAD_TOOL_CATALOG` because the terminal bundle is optional;
+ * when its `tool-terminal` and `terminal-panel` packages are mounted, both
+ * `buildLiveCatalog()` and `resolveToolPolicy()` use this set as the implicit
+ * whitelist default. Every other catalog-external live tool stays OFF by
+ * default, and an explicit `tools[name]` value still wins in either direction.
+ */
+export const DEFAULT_ON_LIVE_TOOLS = Object.freeze([
+  'terminal_close',
+  'terminal_list',
+  'terminal_open',
+  'terminal_read',
+  'terminal_send',
+  'terminal_signal',
+  'user_terminal_list',
+  'user_terminal_read',
+])
+
+const DEFAULT_ON_LIVE_TOOL_NAMES = new Set(DEFAULT_ON_LIVE_TOOLS)
+
+/**
  * Tools denied even though they stay listed: the class-`guard` rows whose
  * toggle is OFF. The allow list names them so they appear when their feature
  * offers them, and the guard is what refuses them.
@@ -372,7 +395,13 @@ export function buildLiveCatalog({ readAll } = {}) {
   // page (the client merge sorts the same way).
   const extraNames = [...liveByName.keys()].filter(toolName => !known.has(toolName)).sort()
   for (const toolName of extraNames) {
-    rows.push({ name: toolName, description: liveByName.get(toolName), klass: 'whitelist', def: false, live: true })
+    rows.push({
+      name: toolName,
+      description: liveByName.get(toolName),
+      klass: 'whitelist',
+      def: DEFAULT_ON_LIVE_TOOL_NAMES.has(toolName),
+      live: true,
+    })
   }
   return { revision: String(liveByName.size), live: liveByName.size > 0, tools: rows }
 }
@@ -565,12 +594,14 @@ export function volatileValue(value) {
  * contribute to either list.
  *
  * Catalog-EXTERNAL names: the live-mirror policy. A tool some bundle mounts
- * that `LEAD_TOOL_CATALOG` does not know is an implicit `whitelist` row with
- * `def: false` — the same rule `buildLiveCatalog()` serves to the settings
- * page — so an explicit `tools[name] = true` toggle actually KEEPS it instead
- * of being dropped as unknown. An unknown tool gets no guard semantics; only
- * known guard rows are denied. Passing `available` (the scope's tool names)
- * scopes this to what the scope really mounts; without it the rule cannot fire.
+ * that `LEAD_TOOL_CATALOG` does not know is an implicit `whitelist` row. It
+ * defaults OFF, except the terminal-bundle tools in `DEFAULT_ON_LIVE_TOOLS`,
+ * which default ON — the same rule `buildLiveCatalog()` serves to the settings
+ * page. An explicit `tools[name]` wins: `true` keeps the tool, `false` hides
+ * it, and an unknown name with no toggle is dropped. An unknown tool gets no
+ * guard semantics; only known guard rows are denied. Passing `available` (the
+ * scope's tool names) scopes this to what the scope really mounts; without it
+ * the rule cannot fire.
  *
  * Precedence: an explicitly configured legacy `leadTools`/`denyTools` array wins
  * WHOLESALE for its own list (backward compatibility). Absence of the key — not
@@ -603,12 +634,18 @@ export function resolveToolPolicy(config = {}, available) {
       denyConfigured: legacyDeny !== undefined,
     }
   }
-  // Catalog-external, mounted, explicitly toggled ON: implicit whitelist rows.
-  // The keep list stays catalog-ordered; the extra names trail it, sorted, so
-  // the list is deterministic for a scope whose mount order varies.
+  // Catalog-external, mounted, enabled by explicit toggle or the terminal-bundle
+  // default: implicit whitelist rows. The keep list stays catalog-ordered; the
+  // extra names trail it, sorted, so the list is deterministic for a scope whose
+  // mount order varies.
   const known = new Set(LEAD_TOOL_CATALOG.map(entry => entry.name))
   const extra = [...new Set(available)]
-    .filter(toolName => !known.has(toolName) && map[toolName] === true)
+    .filter(toolName => {
+      if (known.has(toolName)) return false
+      const configured = map[toolName]
+      if (configured !== undefined) return configured === true
+      return DEFAULT_ON_LIVE_TOOL_NAMES.has(toolName)
+    })
     .sort()
   return {
     keep: extra.length === 0 ? keep : [...keep, ...extra],

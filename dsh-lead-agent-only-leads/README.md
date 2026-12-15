@@ -195,11 +195,16 @@ fetches the running Host's mount set over the plugin's own RPC channel
 (`/lead-agent-only-leads`, endpoint `catalog`, owner-only) and merges it into the static
 baseline — known rows gain their served description, and a tool some other bundle mounts that
 the catalog does not know appears as an extra row, sorted after the baseline, flagged as
-*live-registry row, OFF by default*. Extra rows join the group of their shipped package when
-the catalog names one; the rest, and the ambiguous shell names, stay under **Other tools**.
-Enforcement follows the same rule: an extra row is kept
-only when you explicitly turn it ON (and only for Leads constrained afterwards); it is never
-granted implicitly. A failed, refused, or timed-out read falls back to the built-in catalog
+*live-registry row*. Extra rows join the group of their shipped package when the catalog names
+one; the rest, and the ambiguous shell names, stay under **Other tools**. Ordinary extras are
+OFF by default and render an *OFF by default* note. The eight tools shipped by
+`@deepseek-ai/dsh-experimental-terminal-bundle` (`terminal_close`, `terminal_list`,
+`terminal_open`, `terminal_read`, `terminal_send`, `terminal_signal`, `user_terminal_list`,
+`user_terminal_read`) are the exception: when mounted, they default ON and render an *ON by
+default for the terminal bundle* note. Enforcement follows the same rule: ordinary extras are
+kept only when you explicitly turn them ON; terminal-bundle extras are kept unless you
+explicitly turn them OFF. In both cases the default applies only to Leads constrained
+afterwards. A failed, refused, or timed-out read falls back to the built-in catalog
 with a one-line notice, and no failure path changes what the Lead actually experiences.
 `buildLiveCatalog()` never ships the registry's runtime fields (`execute`/`output`) over the
 wire, and a registry that cannot be read degrades to `live: false` instead of erroring.
@@ -283,9 +288,11 @@ node verify.mjs
 The checks cover the pure helpers, the `Config` schema shape, the catalog and its
 defaults (the reading tools off, `exit_plan_mode` and `present` on, in catalog
 order), the live-universe merge (`buildLiveCatalog()`: catalog order kept, extras
-appended sorted and OFF by default, graceful degradation on a throwing root), the
-live-mirror enforcement rule (an explicitly toggled-ON catalog-external tool
-survives `constrain()`, an untoggled one stays hidden), the RPC channel (owner-only,
+appended sorted with terminal-bundle tools default ON and other extras default OFF,
+graceful degradation on a throwing root), the live-mirror enforcement rule (an
+explicitly toggled-ON catalog-external tool survives `constrain()`, an untoggled
+ordinary extra stays hidden, mounted terminal-bundle tools are kept by default and
+still honor an explicit OFF), the RPC channel (owner-only,
 forbidden for a foreign principal, optional when no connection is mounted), and the
 config-aware contract text
 (the frozen no-argument bytes and hash, the no-plan-mode invariant, the merged

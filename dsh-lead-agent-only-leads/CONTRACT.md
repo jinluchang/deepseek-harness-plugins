@@ -277,11 +277,18 @@ live names so a changed mount set is cache-bustable. The endpoint is **owner-onl
 The client page fetches the payload once per mount (3 s timeout) and **merges**
 it into the static baseline: known names keep their catalog class/default and
 gain the served description, catalog-external names append after the baseline,
-sorted, as `whitelist` rows with `def: false` — a mirror must never grant a tool
-implicitly — and render with an "extra row, OFF by default" note. A malformed
-payload, a refused or timed-out call, or a missing connection/webServer falls back to the
-static baseline with a one-line notice; the enforcement below is independent of
-the page, so a failed read changes nothing the Lead experiences.
+sorted, as `whitelist` rows. Ordinary catalog-external rows default OFF and
+render an "extra row, OFF by default" note. The exception is the eight tools of
+`@deepseek-ai/dsh-experimental-terminal-bundle`
+(`terminal_close`, `terminal_list`, `terminal_open`, `terminal_read`,
+`terminal_send`, `terminal_signal`, `user_terminal_list`, `user_terminal_read`):
+they default ON and render the terminal-bundle default-on note. Both halves
+carry the same `DEFAULT_ON_LIVE_TOOLS` set — `buildLiveCatalog()` serves
+`def: true` for those extras and the client's `mergeLiveRows()` computes the
+same default by name — so a fresh page and a fresh Lead agree. A malformed
+payload, a refused or timed-out call, or a missing connection/webServer falls
+back to the static baseline with a one-line notice; the enforcement below is
+independent of the page, so a failed read changes nothing the Lead experiences.
 
 Display grouping. The page renders **package sections**, not class sections.
 `client.js` carries `TOOL_PROVIDERS`, generated from the Tool Package Map in
@@ -301,10 +308,12 @@ action badge, and a page note explains the three behaviors. Grouping changes
 neither the merge order nor the enforcement rule.
 
 Enforcement follows the same rule: a **catalog-external** tool the scope really
-mounts, with an explicit `tools[name] = true` toggle, is kept (it trails the
-catalog-ordered keep list, sorted) instead of being dropped as unknown. An
-untoggled extra stays hidden — OFF by default — and a legacy `leadTools` still
-wins wholesale, so the implicit rule never fires on top of an explicit list.
+mounts is kept when `tools[name]` is true or, for the terminal-bundle names in
+`DEFAULT_ON_LIVE_TOOLS`, when the toggle is absent; it trails the catalog-ordered
+keep list, sorted. An ordinary untoggled extra stays hidden — OFF by default —
+and an explicit `tools[name] = false` hides even a terminal-bundle extra. A
+legacy `leadTools` still wins wholesale, so the implicit rule never fires on top
+of an explicit list.
 
 Two honest limits. First, the merge runs only when the page mounts and only the
 RPC answers: tools mounted later than that are invisible until a re-mount or a
@@ -453,11 +462,13 @@ page is absent because no namespace is served.
 8. The tool universe the page shows is the running Host's, not just this file's:
    `buildLiveCatalog()` serves it over the plugin's own RPC channel, owner-only,
    degrading to the known catalog on a failed read. Catalog-external tools the
-   scope mounts are implicit `whitelist` rows that are **OFF by default and
-   never granted implicitly**; only an explicit `tools[name] = true` keeps one,
-   and only for Leads constrained afterwards. The page's fallback (malformed
-   payload, refused call, timeout, no connection) is the static baseline, and no
-   failure path changes enforcement.
+   scope mounts are implicit `whitelist` rows: ordinary extras are **OFF by
+   default and never granted implicitly**, while the terminal-bundle tools in
+   `DEFAULT_ON_LIVE_TOOLS` default **ON** when mounted. An explicit
+   `tools[name] = false` still hides one; other extras need an explicit
+   `tools[name] = true`. Either default applies only to Leads constrained
+   afterwards. The page's fallback (malformed payload, refused call, timeout, no
+   connection) is the static baseline, and no failure path changes enforcement.
 
 ## Non-goals
 
