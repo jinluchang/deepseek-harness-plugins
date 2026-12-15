@@ -117,6 +117,13 @@ on a toggle change without re-registering the footer entry. The component subscr
 through `useSyncExternalStore` and re-renders only when a rendered value changes;
 `updatedAt` alone does not re-render.
 
+The shared poll loop reads `/dsh-global-tps/state.json` immediately when the plugin
+applies and then once every 3 s (`POLL_MS = 3_000`). There is no server-sent event,
+long-poll, retry timer, or backoff: each interval tick aborts any still-pending
+request before starting the next, skips while `document.hidden`, and leaves the last
+reading in place after a failed read. The poll is module-level and starts once per
+plugin activation, not once per mounted block.
+
 ## 3. Settings contract
 
 The Host half declares a real schemastery `Config` (resolved through the same
@@ -402,7 +409,7 @@ rings are persisted per profile.
   dispose-and-re-inject path for a live order or own-row change, the display-toggle
   path that repaints without re-registering or closing the card, the poll surviving
   re-registration, no `conversation.composer.dock`, dictionaries matching the locale
-  JSON, `meta.detail` documents, the 300 ms poll/abort/cleanup, malformed-payload
+  JSON, `meta.detail` documents, the 3 s poll/abort/cleanup, malformed-payload
   retention, same-display tick suppression, and a render smoke test (3×10 matrix,
   rail chip, click-open card, focus/close button, Escape/outside close);
 - the stylesheet pins: only `--dsw-*` tokens, no hex/rgb/hsl/em/rem literals, the

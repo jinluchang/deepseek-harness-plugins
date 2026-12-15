@@ -102,7 +102,7 @@ the new values into the running row, the browser's synced config notifies, and t
 plugin disposes and re-registers its footer entry with the effective order (`-9999`
 above, the rounded **Footer order** inline). No Host restart is needed. The trade-off
 is that re-registering remounts the block, so an **open card closes** when a placement
-change is applied; the reading and the 300 ms poll survive because both live at
+change is applied; the reading and the 3 s poll survive because both live at
 module scope. A display-period change does not re-register the footer entry, so it
 keeps the card open. A browser Peer that connects before the config arrives sees the
 defaults until the config lands.
@@ -168,10 +168,11 @@ defaults until the config lands.
   whether the rings were seeded from the rate file, `savedAt` is the last successful
   save (or the restored file's stamp), and `persistence` is `ok`, `unavailable`, or
   `error` with an optional `persistenceError` message.
-- The Client half polls the route every 300 ms through one module-level store, aborts
-  the previous request before starting the next, skips while `document.hidden`, and
-  keeps the last reading through failures. The store is module-level so collapsing the
-  sidebar (which unmounts the wide content) does not reset the reading.
+- The Client half reads the route immediately and then polls it once every 3 s
+  (3,000 ms) through one module-level store, aborts any still-pending request before
+  starting the next, skips while `document.hidden`, and keeps the last reading through
+  failures. The store is module-level so collapsing the sidebar (which unmounts the
+  wide content) does not reset the reading.
 - All five rings persist, so all ten periods (`s3` through `y1`) survive a restart
   within their ring span. The rate file lives in the active profile's data directory at
   `<profile dir>/data/dsh-global-tps/rates.json.gz` (created `0700`, file `0600`); a

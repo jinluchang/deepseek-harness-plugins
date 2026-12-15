@@ -31,7 +31,8 @@ window.__ModuleLoader__.load({
     const h = React.createElement
     const NS = 'dsh-global-tps'
     const ENDPOINT = '/dsh-global-tps/state.json'
-    const POLL_MS = 300
+    /** Poll once every 3 s: keeps the block live while cutting request bandwidth. */
+    const POLL_MS = 3_000
     /** Stable id the trigger points at with `aria-controls`. */
     const CARD_ID = 'dsh-global-tps-card'
 
@@ -451,10 +452,11 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Start the one poll loop: read the route every POLL_MS, aborting the
-     * previous request, skipping hidden tabs and swallowing transient errors.
-     * Publish only when a rendered value changed — `updatedAt` alone does not
-     * re-render the block.
+     * Start the one poll loop: read the route immediately and then once every
+     * POLL_MS (3 s), aborting any still-pending request before starting the
+     * next, skipping hidden tabs and swallowing transient errors. Publish only
+     * when a rendered value changed — `updatedAt` alone does not re-render the
+     * block.
      * @returns the loop's disposer for `ctx.effect`.
      */
     function startPolling() {

@@ -974,6 +974,8 @@ await check('both locale files carry non-empty display metadata', () => {
   assert.match(localeZh.meta.description, /侧边栏位置/u, 'the Chinese metadata does not describe the setting')
   assert.match(localeEn.meta.description, /period toggles/u, 'the English metadata does not describe the period toggles')
   assert.match(localeZh.meta.description, /周期开关/u, 'the Chinese metadata does not describe the period toggles')
+  assert.match(localeEn.meta.description, /once every 3 seconds/u, 'the English metadata does not state the 3 s poll')
+  assert.match(localeZh.meta.description, /每 3 秒/u, 'the Chinese metadata does not state the 3 s poll')
 })
 
 await check('both locale files declare a detail document that exists and is link-free', () => {
@@ -2129,12 +2131,12 @@ await check('same-reading ticks do not re-render the block', async () => {
   assert.ok(ui.instance.renders > renders, 'a display-visible tick must re-render')
 })
 
-await check('the poll runs every 300 ms, skips hidden tabs, aborts, and cleans up', async () => {
+await check('the poll runs every 3 s, skips hidden tabs, aborts, and cleans up', async () => {
   const ui = bootClient({ data: { ...SNAPSHOT, output: uniformRates(4) } })
   await settle()
   assert.equal(ui.intervalLog.intervals.length, 1)
-  assert.equal(ui.intervalLog.intervals[0].ms, 300, 'the poll period drifted')
-  assert.equal(ui.fetchLog.calls.length, 1)
+  assert.equal(ui.intervalLog.intervals[0].ms, 3_000, 'the poll period drifted')
+  assert.equal(ui.fetchLog.calls.length, 1, 'the first read must happen immediately, before the interval')
 
   ui.fetchLog.handler = async () => ({ ok: true, json: async () => ({ ...SNAPSHOT, output: uniformRates(20) }) })
   ui.intervalLog.intervals[0].fn()
@@ -2526,6 +2528,7 @@ await check('the README describes the sidebar surface, the route, and the caveat
     'tenMinutes',
     'sixHours',
     '3,628',
+    'once every 3 s',
     'Uncached input',
     'Cached input',
     'GET /dsh-global-tps/state.json',
@@ -2574,6 +2577,7 @@ await check('the Chinese README covers the same surface, schema, and caveats', (
     'tenMinutes',
     'sixHours',
     '3,628',
+    '每 3 秒',
     '非缓存输入',
     '缓存输入',
     'GET /dsh-global-tps/state.json',
@@ -2619,6 +2623,7 @@ await check('CONTRACT.md freezes the sidebar entry, the route schema, and the ho
     'volatile', 'configForms.get(\'global-tps\')', 'dsh-global-tps', '-9999', 'inline-only',
     'd1', 'd7', '"v": 2', 'tenMinutes', 'sixHours', '3,628',
     'rates.json.gz', 'DSH_GLOBAL_TPS_DATA_DIR', '0600',
+    'POLL_MS = 3_000',
     'observationStartedAt', 'restoredFromDisk',
   ]) {
     assert.ok(contract.includes(needle), `CONTRACT.md is missing "${needle}"`)
