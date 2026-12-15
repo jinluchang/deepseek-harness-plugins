@@ -1058,14 +1058,21 @@ export function apply(ctx, config = {}) {
   // Serve the LIVE tool universe to the bundle's settings page (client.js) over
   // the plugin's own logical RPC channel, so a bundle mounted after this one —
   // the Timeline bundle's five tools — shows up as toggle rows without anyone
-  // hand-editing `LEAD_TOOL_CATALOG`. `connection` is optional here: a
-  // composition without the browser connection (headless) simply has no page
-  // to serve, and the static catalog still drives the enforcement. The owner
-  // check follows the Timeline precedent (`packages/experimental/timeline/src/
-  // storage.ts:81`): the catalog carries no secret, but the settings page it
-  // feeds writes config, and only the local owner should read the Host's mount
-  // set.
-  ctx.inject(['connection'], child => child.effect(() => {
+  // hand-editing `LEAD_TOOL_CATALOG`. `connection` and `webServer` are optional
+  // here: a composition without the browser transport (headless) simply has no
+  // page to serve, and the static catalog still drives the enforcement. BOTH
+  // services must be in the injection: Connection can become active before the
+  // WebServer does, and `connection.rpc.handle` looks the WebServer up once,
+  // throwing `RPC channels require a WebServer` if it is not active yet. The
+  // child injection would then fail silently — the row itself stays active, so
+  // the settings page still renders, but the channel is never registered and
+  // its live fetch falls back to the built-in catalog. Waiting for `webServer`
+  // as well makes registration wait for the service it registers with, like
+  // the Timeline precedent (`packages/experimental/timeline/src/storage.ts:79`).
+  // The owner check follows that same precedent (`storage.ts:81`): the catalog
+  // carries no secret, but the settings page it feeds writes config, and only
+  // the local owner should read the Host's mount set.
+  ctx.inject(['connection', 'webServer'], child => child.effect(() => {
     const connection = child.get?.('connection') ?? child.connection
     if (connection === undefined || connection.rpc === undefined || typeof connection.rpc.handle !== 'function') return
     return connection.rpc.handle(LIVE_CATALOG_CHANNEL, async (endpoint, _payload, _signal, peer) => {

@@ -254,7 +254,9 @@ bundle** mounts after this plugin was written (the Timeline bundle's five tools
 were such a case, hand-added to the catalog). So the page also asks the running
 Host for its **live** mount set: `index.js` registers the logical RPC channel
 `/lead-agent-only-leads` with the one endpoint `catalog` (the plugin's own
-`connection`, optional — a headless composition simply has no page to serve),
+`connection` and `webServer`, both optional — a headless composition simply has
+no page to serve; registration waits for both so it never runs before the
+WebServer it registers with),
 served by `buildLiveCatalog({ readAll })` as
 `{ revision: string, live: boolean, tools: Array<{ name, description, klass, def, live }> }`.
 Rows are plain metadata — the registry's `execute`/`output` fields never cross
@@ -269,7 +271,7 @@ it into the static baseline: known names keep their catalog class/default and
 gain the served description, catalog-external names append after the baseline,
 sorted, as `whitelist` rows with `def: false` — a mirror must never grant a tool
 implicitly — and render with an "extra row, OFF by default" note. A malformed
-payload, a refused or timed-out call, or a missing connection falls back to the
+payload, a refused or timed-out call, or a missing connection/webServer falls back to the
 static baseline with a one-line notice; the enforcement below is independent of
 the page, so a failed read changes nothing the Lead experiences.
 

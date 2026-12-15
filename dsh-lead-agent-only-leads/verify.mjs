@@ -1279,6 +1279,13 @@ try {
   host.provide('connection', face.connection)
   apply(host, {})
 
+  // Connection can become active before the WebServer. Registering at that
+  // point makes `connection.rpc.handle` throw inside the child effect, which
+  // leaves this row active (and its settings page mounted) with no channel;
+  // the injection must therefore wait for the WebServer it registers with.
+  assert.equal(face.handlers.get(LIVE_CATALOG_CHANNEL), undefined, 'registration must wait for webServer, not only connection')
+  host.provide('webServer', {})
+
   const handler = face.handlers.get(LIVE_CATALOG_CHANNEL)
   assert.equal(typeof handler, 'function', 'apply must register the catalog handler on the channel')
 
@@ -1355,6 +1362,14 @@ check('index.js classifies via the projection, never via the creation header', (
   assert.equal(INDEX_SOURCE.includes("const presets = ctx.get('agentPresets')"), false, 'the registry handle must not be captured once at apply')
   assert.match(INDEX_SOURCE, /ctx\.inject\(\s*\[\s*'agentPresets'\s*\]/, 'a late-arriving registry must trigger a re-reconcile')
   assert.match(INDEX_SOURCE, /ctx\.inject\(\s*\[\s*'agentTeams'\s*\]/, 'a late-arriving Team roster must trigger a re-reconcile')
+})
+
+check('the live-catalog RPC waits for the WebServer its registration requires', () => {
+  assert.match(
+    INDEX_SOURCE,
+    /ctx\.inject\(\s*\[\s*'connection'\s*,\s*'webServer'\s*\]/,
+    'registration must inject both connection and webServer so it cannot run before the WebServer is active',
+  )
 })
 
 check('a preset registry that activates after apply re-reconciles the Lead', () => {
