@@ -123,7 +123,7 @@ than repeating a seed; `verify.mjs` checks the note against that rule.
 The eleven values live in the **tuner row's `config`** — `compaction-tuner` — in the active profile's
 `cordis.patch.yml`. The bundle mount patch seeds nothing, so a fresh install stores no values and the
 tuner runs the upstream code defaults; the first save writes the edited values into the profile's own
-patch file, which is `PROFILE_PATCH_FILENAME = 'cordis.patch.yml'` (`packages/boot/app-boot/src/profile.ts:43`).
+patch file, which is `PROFILE_PATCH_FILENAME = 'cordis.patch.yml'` (`packages/boot/app-boot/src/profile.ts:44`).
 
 No other row is written. The tuner applies the values **in memory** to every mounted
 `@deepseek-ai/dsh-compaction-basic` entry with that entry's `update({ config }, false)`. A preset
@@ -450,7 +450,7 @@ copy with the action disabled. The manifest declares the connection client in `d
   `@deepseek-ai/dsh-compaction-tool-result-pruner` (`thresholdChars`, `headChars`, `tailChars`, defaults
   `8192` / `4096` / `1024`, with `headChars + 39-codepoint PRUNE_MARKER + tailChars <= thresholdChars`)
   is a different plugin with its own `Config`; shipped presets already set those values
-  (`tailChars` `standard.patch.yml:82-85`), and it is a second row family. This contract never matches,
+  (`tailChars` `standard.patch.yml:84-87`), and it is a second row family. This contract never matches,
   reads or writes a pruner row — it matches only `@deepseek-ai/dsh-compaction-basic`. Making it tunable
   is a separate change with its own contract, not an omission here.
 - **The reset is explicit and does not need a restart.** The **Reset to system defaults** action is the

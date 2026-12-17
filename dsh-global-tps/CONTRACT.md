@@ -17,7 +17,7 @@ footer action, one keyed `plugins.bundle.config` cell, and one read-only JSON ro
 | Fact | Value |
 | --- | --- |
 | Package name | `dsh-global-tps` |
-| Package version | `0.5.0-rc.1` |
+| Package version | `0.5.0-rc.2` |
 | Bundle patch row id | `global-tps` |
 | Bundle patch row name | `'dsh-global-tps'` (bare package name, so the client half attaches) |
 | Host half | `export const name = 'global-tps'`; `export const inject = ['sessions', 'webServer']`; `apply(ctx)` |

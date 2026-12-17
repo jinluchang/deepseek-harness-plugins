@@ -139,7 +139,7 @@ summarizationModel, maxTokens, compactionRetries, maxOverflowRetries
 
 该插件包的挂载补丁**不写入任何种子值**：它在插入调优器行时不带 `config`，因此调优器自身的默认值就是上游 `compaction-basic` 的代码默认值（`DEFAULT_THRESHOLD_RATIO` `config.ts:20`、`DEFAULT_RETAIN_RATIO` `config.ts:23`、`compactionRetries` `config.ts:105`），这些值在 `index.js` `OPTION_SPECS` 中记录一次，并在上方的*使用*表格中连同范围一起说明。移除种子值是刻意的改动：需求是使用系统默认值，而不是安装时的选择。
 
-它们从来不是从某个随附预设补丁搬运来的。本文件早先的修订曾声称 `packages/bundle/web-app/presets/standard.patch.yml` 提交了这些数字；那是错误的。标准预设声明其 `compaction-basic` 子项时**没有**自带任何 config（`compaction-basic` `standard.patch.yml:76-77`），而对检出的所有 `*.yml`/`*.yaml` 做 grep，都找不到任何设置 **compaction-basic** 选项的预设或插件包行——只有 `snapshots/` 下的快照 fixture 设置了它们。（兄弟修剪器的 `thresholdChars` / `headChars` / `tailChars` **确实**由随附预设设置，例如 `tailChars` `standard.patch.yml:82-85`；本调优器不碰那个插件。）
+它们从来不是从某个随附预设补丁搬运来的。本文件早先的修订曾声称 `packages/bundle/web-app/presets/standard.patch.yml` 提交了这些数字；那是错误的。标准预设声明其 `compaction-basic` 子项时**没有**自带任何 config（`compaction-basic` `standard.patch.yml:78-79`），而对检出的所有 `*.yml`/`*.yaml` 做 grep，都找不到任何设置 **compaction-basic** 选项的预设或插件包行——只有 `snapshots/` 下的快照 fixture 设置了它们。（兄弟修剪器的 `thresholdChars` / `headChars` / `tailChars` **确实**由随附预设设置，例如 `tailChars` `standard.patch.yml:84-87`；本调优器不碰那个插件。）
 
 这一后果是一个真实的行为陈述，而不是形式上的说明：因为应用会读取该行的实时值，并把它们投影到每个已挂载的 `compaction-basic` 项，所以一个不声明这些键中任何一个的项本来就已调优一致，并会**被跳过且不更新**。而一个为十个始终受管的键中的某个键声明了不同值的项，会在内存中被覆盖为调优器的值（全新安装时即代码默认值）；见*安装行为变更*。
 
@@ -225,7 +225,7 @@ DSH_HARNESS_CHECKOUT=/path/to/deepseek-harness node dsh-compaction-tuner/verify.
 - **页面的预检查比宿主 schema 更粗。** 它接受 `(0, 1]` 内的任意 ratio，而 schema 要求 `0.01`–`1`、步长 `0.01`，因此不符合步长的值会由宿主以通用的拒绝文案拒绝。这一收窄是调优器自己的 schema：`compaction-basic` 自身接受 `(0, 1]` 内的任意有限 ratio（`config.ts:358-361`）。
 - **直接编辑预设行会在下一次触发时被重新覆盖。** 在安装期间，调优器掌管调优；直接编辑预设的 `compaction-basic` config 不是受支持的按预设覆盖方式。
 - **重启操作是可选的软依赖。** 调优变更实时生效，因此页面上的**重启后端**操作只是快捷方式，不是必需。它调用 `dsh-backend-restart` 的通道；没有该插件的部署仍会加载本插件，并显示手动文案。
-- **兄弟 pruner 是建议的后续工作，不是遗漏。** `compaction-basic` 面是完整的（全部十一个键，含按模型范围）。`@deepseek-ai/dsh-compaction-tool-result-pruner` 是另一个插件，有自己的 `Config` 和三个选项（`thresholdChars`、`headChars`、`tailChars`，默认 `8192` / `4096` / `1024`），以及一个单字段 schema 无法表达的约束（`headChars + 39-codepoint PRUNE_MARKER + tailChars <= thresholdChars`）。已发布的预设已经设置它们（`tailChars` `standard.patch.yml:82-85`），这是第二个行族，而本调优器只匹配 `@deepseek-ai/dsh-compaction-basic`，从不读写 pruner 行。使其可调优是另一项有独立契约的变更。
+- **兄弟 pruner 是建议的后续工作，不是遗漏。** `compaction-basic` 面是完整的（全部十一个键，含按模型范围）。`@deepseek-ai/dsh-compaction-tool-result-pruner` 是另一个插件，有自己的 `Config` 和三个选项（`thresholdChars`、`headChars`、`tailChars`，默认 `8192` / `4096` / `1024`），以及一个单字段 schema 无法表达的约束（`headChars + 39-codepoint PRUNE_MARKER + tailChars <= thresholdChars`）。已发布的预设已经设置它们（`tailChars` `standard.patch.yml:84-87`），这是第二个行族，而本调优器只匹配 `@deepseek-ai/dsh-compaction-basic`，从不读写 pruner 行。使其可调优是另一项有独立契约的变更。
 - **实时验证是 headless 的。** 五预设运行使用真实的 DSH rc.1 进程，但没有浏览器：这里不声称真实 DOM 渲染、详情页条目或页面驱动的保存往返。重启操作的元素树与通道行为由封闭套件固定；真实进程重启与真实 `location.reload()` 未在活动 profile 上执行。
 - **没有 `node_modules`。** 如果 `@deepseek-ai/schemastery` 无法从三个锚点中的任何一个解析，`Config` 为 `undefined`：加载器跳过校验，没有设置命名空间，页面显示不可用说明，而 `apply()` 仍会应用原始调优。
 

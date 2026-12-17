@@ -422,9 +422,9 @@ const roster = { tryMembership: agent => ({ role: agent.__role ?? 'lead' }) }
 
 // --- manifest ---------------------------------------------------------------
 
-check('the manifest pins the 0.3.0-rc.2 version and engines', () => {
-  assert.equal(manifest.version, '0.3.0-rc.2', `version drifted to ${String(manifest.version)}`)
-  assert.equal(manifest.engines?.dsh, '^0.3.0-rc.1', `engines.dsh drifted to ${String(manifest.engines?.dsh)}`)
+check('the manifest pins the 0.3.0-rc.3 version and engines', () => {
+  assert.equal(manifest.version, '0.3.0-rc.3', `version drifted to ${String(manifest.version)}`)
+  assert.equal(manifest.engines?.dsh, '^0.3.0-rc.3', `engines.dsh drifted to ${String(manifest.engines?.dsh)}`)
 })
 
 check('both locale files declare a detail document that exists', () => {
