@@ -104,8 +104,9 @@ const EXPECTED_TERMINAL_BUNDLE_TOOLS = [
  */
 const INHERITED_SURFACE = [
   'bash', 'pwsh', 'read', 'read_image', 'write', 'edit', 'glob', 'grep',
-  'job_list', 'job_output', 'job_kill', 'schedule_create', 'schedule_list',
-  'subagent', 'subagent_fork', 'list_subagent_models', 'workflow', 'todo_write',
+  'job_list', 'job_output', 'job_kill', 'schedule_create', 'schedule_edit',
+  'schedule_list', 'schedule_view',
+  'subagent', 'subagent_fork', 'list_subagent_models', 'todo_write',
   'ask_user_question', 'web_search', 'web_fetch', 'present', 'skill', 'exit_plan_mode',
   'send_message', 'list_agents', 'interrupt_agent', 'wait_agent',
   ...TEAM_TOOL_NAMES,
@@ -422,9 +423,9 @@ const roster = { tryMembership: agent => ({ role: agent.__role ?? 'lead' }) }
 
 // --- manifest ---------------------------------------------------------------
 
-check('the manifest pins the 0.3.0-rc.3 version and engines', () => {
-  assert.equal(manifest.version, '0.3.0-rc.3', `version drifted to ${String(manifest.version)}`)
-  assert.equal(manifest.engines?.dsh, '^0.3.0-rc.3', `engines.dsh drifted to ${String(manifest.engines?.dsh)}`)
+check('the manifest pins the 0.3.0-rc.4 version and engines', () => {
+  assert.equal(manifest.version, '0.3.0-rc.4', `version drifted to ${String(manifest.version)}`)
+  assert.equal(manifest.engines?.dsh, '^0.3.0-rc.4', `engines.dsh drifted to ${String(manifest.engines?.dsh)}`)
 })
 
 check('both locale files declare a detail document that exists', () => {
@@ -789,9 +790,9 @@ check('Config declares a volatile tools dict and default-free volatile legacy ke
 })
 
 check('LEAD_TOOL_CATALOG has the frozen shape, classes, defaults, and order', () => {
-  assert.equal(LEAD_TOOL_CATALOG.length, 55)
+  assert.equal(LEAD_TOOL_CATALOG.length, 54)
   const by = klass => LEAD_TOOL_CATALOG.filter(entry => entry.klass === klass)
-  assert.equal(by('whitelist').length, 40)
+  assert.equal(by('whitelist').length, 39)
   assert.equal(by('guard').length, 9)
   assert.equal(by('none').length, 6)
   // The five Timeline planning tools: one whitelist block, right after
@@ -903,7 +904,7 @@ check('buildLiveCatalog merges the registry into the static baseline, in catalog
   assert.equal(bashRow.klass, 'whitelist')
   assert.equal(bashRow.def, true, 'a catalog row keeps its catalog default, not a registry fact')
   assert.equal(bashRow.live, true)
-  const absentRow = baseline.find(row => row.name === 'workflow')
+  const absentRow = baseline.find(row => row.name === 'write')
   assert.equal(absentRow.description, '', 'an unmounted catalog row carries no description')
   assert.equal(absentRow.live, false)
   // Every served row must be serializable metadata only.
@@ -1172,7 +1173,7 @@ check('Lead of this preset: preset tools hidden, Team tools kept, wait_agent ref
   assert.deepEqual(lead.activeAllow(), DEFAULT_ALLOW_NO_TIMELINE, 'the restriction is the configured keep list')
   assert.equal(lead.preExecute.length, 1, 'the Lead gets one per-Agent shell escalation gate')
   const names = lead.names()
-  for (const hidden of ['write', 'edit', 'read', 'read_image', 'glob', 'grep', 'subagent_fork', 'list_subagent_models', 'workflow']) {
+  for (const hidden of ['write', 'edit', 'read', 'read_image', 'glob', 'grep', 'subagent_fork', 'list_subagent_models', 'schedule_edit', 'schedule_view']) {
     assert.equal(names.includes(hidden), false, `${hidden} must be hidden from the Lead`)
   }
   for (const escalationOnly of ['bash', 'pwsh']) {

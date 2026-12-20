@@ -339,9 +339,9 @@ await check('both locales declare a detail document that exists', () => {
   }
 })
 
-await check('the manifest pins the 0.3.0-rc.3 release version and the DSH engine range', () => {
-  assert.equal(packageJson.version, '0.3.0-rc.3', `version drifted to ${String(packageJson.version)}`)
-  assert.equal(packageJson.engines?.dsh, '^0.3.0-rc.3', `engines.dsh drifted to ${String(packageJson.engines?.dsh)}`)
+await check('the manifest pins the 0.3.0-rc.4 release version and the DSH engine range', () => {
+  assert.equal(packageJson.version, '0.3.0-rc.4', `version drifted to ${String(packageJson.version)}`)
+  assert.equal(packageJson.engines?.dsh, '^0.3.0-rc.4', `engines.dsh drifted to ${String(packageJson.engines?.dsh)}`)
 })
 
 await check('the bundle patch inserts this plugin exactly once', () => {

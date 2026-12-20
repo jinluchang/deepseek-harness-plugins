@@ -15,7 +15,7 @@ and answer:
 | Shell (`bash`, `pwsh`) | yes | escalation requests only — strictly wider `sandbox_permissions` + `justification`, then user approval; normal calls refused |
 | File writes (`write`, `edit`) | yes | **no** |
 | Reading and search (`read`, `read_image`, `glob`, `grep`) | yes | **no** |
-| Jobs, scheduling, web, `subagent_fork`, workflow | yes | **no** |
+| Jobs, scheduling, web, `subagent_fork` | yes | **no** |
 | `ask_user_question`, planning | yes | yes — Timeline tools (`timeline_tree` … `timeline_reply`) when the Timeline bundle is enabled, otherwise `todo_write` |
 | Plan mode (`exit_plan_mode`) | yes | yes — the tool stays enabled; the contract neither mentions nor encourages planning |
 | `present` (file and image cards) | yes | yes |
@@ -188,7 +188,7 @@ plugin a reader sees.
 The toggles still fall into three mechanisms (the page labels guard rows and
 not-toggleable rows; the group headers are packages):
 
-- **Whitelist** (40) — preset-, global-, or dynamically offered tools; ON keeps
+- **Whitelist** (39) — preset-, global-, or dynamically offered tools; ON keeps
   the tool, OFF hides it. Defaults ON: `ask_user_question`, the five Timeline tools
   (`timeline_tree`, `timeline_tasks`, `timeline_pull`, `timeline_read`,
   `timeline_reply`), `todo_write`, `bash`, `pwsh`, `exit_plan_mode`, `present`;

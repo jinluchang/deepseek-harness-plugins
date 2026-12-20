@@ -226,7 +226,7 @@ arguments still returns the catalog-default text byte for byte.
 Hidden, because the preset or the base bundle mounts them and the restriction
 filters them: `read`, `read_image`, `glob`, `grep`, `write`,
 `edit`, `job_*`, `schedule_*`, `web_search`, `web_fetch`, `subagent_fork`,
-`list_subagent_models`, `workflow`, `skill`. A tool that is not visible is also
+`list_subagent_models`, `enter_worktree`, `exit_worktree`, `skill`. A tool that is not visible is also
 absent from the prompt, because each tool's own prompt section gates on its
 visibility. (`subagent_fork` and `list_subagent_models` stay hidden: they are
 `whitelist` rows, not always-kept `guard` rows. Plan mode is not in this list and
@@ -282,13 +282,13 @@ alone does not remount the plugin.
 ## Per-tool toggles (the detail page)
 
 `LEAD_TOOL_CATALOG` in `index.js` is the single source of truth for the tool
-universe: 55 entries of `{ name, klass, def }`, fixed order, `klass` ∈
+universe: 54 entries of `{ name, klass, def }`, fixed order, `klass` ∈
 `whitelist` | `guard` | `none`. The client half (`client.js`) mirrors the array
 verbatim and `verify.mjs` deep-compares the two.
 
 | Class | Count | Toggle effect |
 | --- | --- | --- |
-| `whitelist` | 40 | ON ⇒ the name joins the Lead's allow list; OFF ⇒ omitted (the allow list hides it). |
+| `whitelist` | 39 | ON ⇒ the name joins the Lead's allow list; OFF ⇒ omitted (the allow list hides it). |
 | `guard` | 9 | Always named in the allow list ⇒ stays listed; OFF ⇒ denied by the guard; ON ⇒ no denial. |
 | `none` | 6 | No effect. Rendered inoperative: `/goal`, `/plan`, `/compact` (commands, not tools), `plugin_manager`, `plugin_market` (disabled rows), `structured_output` (child-only). |
 

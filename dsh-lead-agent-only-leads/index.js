@@ -197,7 +197,7 @@ const DEFAULT_DENIED_TOOLS = Object.freeze(['wait_agent'])
  * klass/def); `verify.mjs` deep-compares the two so they cannot drift.
  */
 export const LEAD_TOOL_CATALOG = Object.freeze([
-  // whitelist (40)
+  // whitelist (39)
   { name: 'read', klass: 'whitelist', def: false },
   { name: 'read_image', klass: 'whitelist', def: false },
   { name: 'glob', klass: 'whitelist', def: false },
@@ -227,8 +227,8 @@ export const LEAD_TOOL_CATALOG = Object.freeze([
   { name: 'job_kill', klass: 'whitelist', def: false },
   { name: 'schedule_create', klass: 'whitelist', def: false },
   { name: 'schedule_list', klass: 'whitelist', def: false },
-  { name: 'schedule_delete', klass: 'whitelist', def: false },
-  { name: 'schedule_update', klass: 'whitelist', def: false },
+  { name: 'schedule_edit', klass: 'whitelist', def: false },
+  { name: 'schedule_view', klass: 'whitelist', def: false },
   { name: 'skill', klass: 'whitelist', def: false },
   { name: 'get_goal', klass: 'whitelist', def: false },
   { name: 'create_goal', klass: 'whitelist', def: false },
@@ -236,7 +236,6 @@ export const LEAD_TOOL_CATALOG = Object.freeze([
   { name: 'exit_plan_mode', klass: 'whitelist', def: true },
   { name: 'subagent_fork', klass: 'whitelist', def: false },
   { name: 'list_subagent_models', klass: 'whitelist', def: false },
-  { name: 'workflow', klass: 'whitelist', def: false },
   { name: 'web_search', klass: 'whitelist', def: false },
   { name: 'web_fetch', klass: 'whitelist', def: false },
   { name: 'present', klass: 'whitelist', def: true },
@@ -245,8 +244,8 @@ export const LEAD_TOOL_CATALOG = Object.freeze([
   { name: 'session_event_read', klass: 'whitelist', def: false },
   { name: 'session_event_trace', klass: 'whitelist', def: false },
   { name: 'session_trace', klass: 'whitelist', def: false },
-  { name: 'ralph', klass: 'whitelist', def: false },
-  { name: 'create_worktree', klass: 'whitelist', def: false },
+  { name: 'enter_worktree', klass: 'whitelist', def: false },
+  { name: 'exit_worktree', klass: 'whitelist', def: false },
   // guard (9) — always on the Lead's list; OFF refuses instead of hiding
   { name: 'subagent', klass: 'guard', def: true },
   { name: 'send_message', klass: 'guard', def: true },

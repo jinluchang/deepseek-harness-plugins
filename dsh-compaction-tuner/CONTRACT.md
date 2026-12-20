@@ -123,7 +123,7 @@ than repeating a seed; `verify.mjs` checks the note against that rule.
 The eleven values live in the **tuner row's `config`** — `compaction-tuner` — in the active profile's
 `cordis.patch.yml`. The bundle mount patch seeds nothing, so a fresh install stores no values and the
 tuner runs the upstream code defaults; the first save writes the edited values into the profile's own
-patch file, which is `PROFILE_PATCH_FILENAME = 'cordis.patch.yml'` (`packages/boot/app-boot/src/profile.ts:44`).
+patch file, which is `PROFILE_PATCH_FILENAME = 'cordis.patch.yml'` (`packages/boot/app-boot/src/profile.ts:29`).
 
 No other row is written. The tuner applies the values **in memory** to every mounted
 `@deepseek-ai/dsh-compaction-basic` entry with that entry's `update({ config }, false)`. A preset

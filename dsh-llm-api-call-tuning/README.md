@@ -341,7 +341,7 @@ future DSH release may supersede it.
   provider re-registers its routes when the loader reports a changed volatile value (after a settings
   save). `llm-deepseek`/`llm-deepseek-account` do that in `llm-deepseek/src/host.ts:84-93`;
   `llm-pi-ai` includes `retryPolicy` in its registration facts and re-registers on
-  `loader/volatile-update` (`llm-pi-ai/src/index.ts:151-160,374-396`).
+  `loader/volatile-update` (`llm-pi-ai/src/index.ts:80-89,303-325`).
 - A request already in flight keeps the policy it started with.
 - A route-card timeout change is persisted in the provider's namespace and is picked up by the next
   request/route registration, with no backend restart; a route that is dormant or whose namespace is not

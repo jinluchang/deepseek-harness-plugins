@@ -147,7 +147,7 @@ plugin_manager({ action: "install_bundle", target: "/abs/path/to/deepseek-harnes
 ### 生效与持久化语义
 
 - 保存走共享设置表单 API——与模型页面相同的 `settings.mutate` 路径——设置服务会把变更持久化到活动 profile 的 `cordis.patch.yml`（profile 自己的 patch，与它的 `package.json` 相邻）；如果某个 home patch 覆盖了该行的配置，则写入该 home patch（DSH `0.3.0` 及以后）。插件自身不存储任何内容。
-- 重试策略的变更预期在**下一次模型请求**生效，**无需重启后端**：每条路由的策略在**注册时**捕获（`packages/llm/llm/src/index.ts:419-441`），各提供方在 loader 报告 volatile 值变化（即设置保存之后）时重新注册路由。`llm-deepseek`/`llm-deepseek-account` 在 `llm-deepseek/src/host.ts:84-93` 完成；`llm-pi-ai` 把 `retryPolicy` 纳入注册事实，并在 `loader/volatile-update` 时重新注册（`llm-pi-ai/src/index.ts:151-160,374-396`）。
+- 重试策略的变更预期在**下一次模型请求**生效，**无需重启后端**：每条路由的策略在**注册时**捕获（`packages/llm/llm/src/index.ts:419-441`），各提供方在 loader 报告 volatile 值变化（即设置保存之后）时重新注册路由。`llm-deepseek`/`llm-deepseek-account` 在 `llm-deepseek/src/host.ts:84-93` 完成；`llm-pi-ai` 把 `retryPolicy` 纳入注册事实，并在 `loader/volatile-update` 时重新注册（`llm-pi-ai/src/index.ts:80-89,303-325`）。
 - 已经在进行中的请求保持其开始时的策略。
 - 路由卡片上的超时修改持久化在提供方自己的命名空间中，并在下一次请求/路由注册时生效，无需重启后端；休眠路由或命名空间不可用的路由不会在此列出，因此无法被写入。
 - 抓取计时器的修改会在**下一次 HTTP 调度**时生效（包装会在每次请求时重新读取实时值），**无需重启后端**。这些值和其他 Host 设置一样持久化在本插件的设置命名空间中；清空（或重置）后恢复系统默认状态。

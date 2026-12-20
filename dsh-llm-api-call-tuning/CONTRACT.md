@@ -11,7 +11,7 @@ bounded retry count, the failure codes eligible for a retry, and a bounded expon
 symmetric jitter. Those values are **provider-owned**: `llm-deepseek` and `llm-deepseek-account` read
 `retryPolicy` at their own settings root (`llm-deepseek/src/config.ts:119`, `llm-deepseek-account/src/config.ts:21-31`
 spreads the shared `deepSeekConfigFields`), and `llm-pi-ai` reads
-`providers.<id>.retryPolicy` in its provider dictionary (`llm-pi-ai/src/config.ts:407`). DSH ships
+`providers.<id>.retryPolicy` in its provider dictionary (`llm-pi-ai/src/config.ts:401`). DSH ships
 **no** global settings namespace, CLI flag, environment variable, or GUI-core control for them, so a
 deployment that wants one policy for every route has to hand-edit each provider row.
 
@@ -314,7 +314,7 @@ address:
 | any `llm-pi-ai` route served by a **provider ROW** | that row's entry id (e.g. `team-gateway`) | `[]` (the whole row config is the profile) | `['retryPolicy']` |
 
 `settingsNs` is whatever the adapter declares (`ctx.fiber.entry?.options.id ?? NS`, e.g.
-`llm-pi-ai/src/index.ts:209` for the namespace and `llm-pi-ai/src/index.ts:192` for both address
+`llm-pi-ai/src/index.ts:138` for the namespace and `llm-pi-ai/src/index.ts:121` for both address
 shapes; `llm-deepseek/src/index.ts` for the DeepSeek namespace), so a profile that renames the row
 still works; the page never hardcodes a provider namespace. A route served by a provider row (a
 `@deepseek-ai/dsh-llm-pi-ai/provider` entry) is
@@ -604,7 +604,7 @@ exercises it as a unit test of the classification path, explicitly marked defens
   `prepareRoutes`), and each provider re-registers its routes when the loader reports a changed
   volatile value. `llm-deepseek`/`llm-deepseek-account` do that in `llm-deepseek/src/host.ts:84-93`;
   `llm-pi-ai` does it by including `retryPolicy` in its `registrationFacts()` and re-registering on
-  `loader/volatile-update` (`llm-pi-ai/src/index.ts:151-160,374-396`). That event is emitted after a
+  `loader/volatile-update` (`llm-pi-ai/src/index.ts:80-89,303-325`). That event is emitted after a
   volatile config commit (`vendor/loader/src/config/entry.ts:202-210`). `verify.mjs` pins the write
   path and the page contract, not a live save; the live latency is a deployment property.
 - **A request already in flight keeps the policy it started with.** There is no mid-request update.
